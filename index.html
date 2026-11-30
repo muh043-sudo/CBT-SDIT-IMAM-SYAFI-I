@@ -1199,6 +1199,7 @@
                 <option value="MENJODOHKAN">Menjodohkan</option>
                 <option value="BENAR_SALAH">Benar / Salah</option>
                 <option value="ESSAY">Essay / Uraian (Manual)</option>
+                <option value="PG_ESSAY">PG + Essay (Pilihan Ganda & Alasan)</option>
               </select>
               <input type="text" id="filterQTopic" class="form-control" placeholder="Filter materi/topik..." oninput="loadFilteredQuestions()">
             </div>
@@ -1872,17 +1873,77 @@
     }
 
     /* ================= KONFIGURASI SUPABASE (WAJIB DIISI) ================= */
-    const SUPABASE_CONFIG = {
-      URL: 'https://jlrmwbjztrevrvynyffn.supabase.co',
-      ANON_KEY: 'sb_publishable_VUE9GtZK5Remn9DS1ySpLw_T7axartW',
+    const DEFAULT_SUPABASE_CONFIG = {
+      URL: 'https://mdvtdrknxfsjqakriwnn.supabase.co',
+      ANON_KEY: 'sb_publishable_5fsBWf4xZoV-izHmpFkGcg_PQr5JQ-s',
       BUCKET: 'cbt-assets'
     };
+    const SUPABASE_CONFIG = {
+      URL: (localStorage.getItem('CBT_SB_URL') || DEFAULT_SUPABASE_CONFIG.URL).trim(),
+      ANON_KEY: (localStorage.getItem('CBT_SB_KEY') || DEFAULT_SUPABASE_CONFIG.ANON_KEY).trim(),
+      BUCKET: 'cbt-assets'
+    };
+
+    function isSupabaseConfigured() {
+      return Boolean(
+        SUPABASE_CONFIG.URL &&
+        SUPABASE_CONFIG.URL.startsWith('https://') &&
+        !SUPABASE_CONFIG.URL.includes('GANTI_URL_PROJECT') &&
+        !SUPABASE_CONFIG.URL.includes('YOUR_PROJECT_ID') &&
+        SUPABASE_CONFIG.ANON_KEY &&
+        !SUPABASE_CONFIG.ANON_KEY.includes('GANTI_API_PUBLISH_KEY') &&
+        !SUPABASE_CONFIG.ANON_KEY.includes('YOUR_SUPABASE_ANON_KEY')
+      );
+    }
+
+    function openSupabaseSetupModal() {
+      const curUrl = isSupabaseConfigured() ? SUPABASE_CONFIG.URL : (localStorage.getItem('CBT_SB_URL') || '');
+      const curKey = isSupabaseConfigured() ? SUPABASE_CONFIG.ANON_KEY : (localStorage.getItem('CBT_SB_KEY') || '');
+      const body = `
+        <div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; padding:12px 14px; border-radius:8px; font-size:13px; margin-bottom:14px;">
+          <i class="fa-solid fa-circle-info"></i> Masukkan <strong>Project URL</strong> dan <strong>anon public Key</strong> dari menu <strong>Project Settings &rarr; API</strong> di Dashboard Supabase Anda agar aplikasi dapat terhubung ke database tanpa perlu mengedit kode HTML.
+        </div>
+        <div class="form-group">
+          <label>Supabase Project URL *</label>
+          <input type="text" id="mdlSbUrlInput" class="form-control" placeholder="https://xxxxxxxxxxxx.supabase.co" value="${escapeHtml(curUrl)}">
+        </div>
+        <div class="form-group">
+          <label>Supabase Anon Public Key *</label>
+          <textarea id="mdlSbKeyInput" class="form-control" rows="3" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">${escapeHtml(curKey)}</textarea>
+        </div>
+      `;
+      const footer = `
+        <button class="btn btn-outline" onclick="closeUniversalModal()">Batal</button>
+        <button class="btn btn-primary" onclick="saveSupabaseSetupFromModal()">
+          <i class="fa-solid fa-floppy-disk"></i> Simpan & Hubungkan Sekarang
+        </button>
+      `;
+      openUniversalModal('Pengaturan Koneksi Database Supabase', body, footer, false);
+    }
+
+    function saveSupabaseSetupFromModal() {
+      const urlVal = (document.getElementById('mdlSbUrlInput').value || '').trim().replace(/\/+$/, '');
+      const keyVal = (document.getElementById('mdlSbKeyInput').value || '').trim();
+      if (!urlVal.startsWith('https://') || !urlVal.includes('.supabase.co')) {
+        showToast('Project URL tidak valid! Harus diawali https:// dan berakhiran .supabase.co', 'error');
+        return;
+      }
+      if (!keyVal || keyVal.length < 20) {
+        showToast('Anon Public Key belum diisi dengan benar!', 'error');
+        return;
+      }
+      localStorage.setItem('CBT_SB_URL', urlVal);
+      localStorage.setItem('CBT_SB_KEY', keyVal);
+      showToast('Koneksi Supabase berhasil disimpan! Memuat ulang...', 'success');
+      setTimeout(() => window.location.reload(), 600);
+    }
 
     let _sbClient = null;
     function getSupabaseClient() {
       if (_sbClient) return _sbClient;
-      if (!SUPABASE_CONFIG.URL || SUPABASE_CONFIG.URL.includes('YOUR_PROJECT_ID') || !SUPABASE_CONFIG.ANON_KEY || SUPABASE_CONFIG.ANON_KEY.includes('YOUR_SUPABASE_ANON_KEY')) {
-        throw new Error('Konfigurasi Supabase belum diisi! Buka index.html lalu isi SUPABASE_CONFIG.URL dan SUPABASE_CONFIG.ANON_KEY dari Dashboard Supabase Anda.');
+      if (!isSupabaseConfigured()) {
+        openSupabaseSetupModal();
+        throw new Error('Koneksi Supabase belum diatur. Silakan masukkan Project URL & Anon Key pada jendela pengaturan.');
       }
       _sbClient = window.supabase.createClient(SUPABASE_CONFIG.URL, SUPABASE_CONFIG.ANON_KEY);
       return _sbClient;
@@ -1915,6 +1976,7 @@
         '1. Pisahkan setiap nomor soal dengan penanda [SOAL].',
         '2. Sisipkan gambar langsung di bawah baris soal atau opsi jawaban.',
         '3. Anda dapat menulis rumus menggunakan Equation bawaan Word atau LaTeX.',
+        '4. Untuk jenis PG+ESSAY, opsi PG dinilai otomatis dan uraian alasan dikoreksi manual oleh guru.',
         '--------------------------------------------------------------------------------',
         '[SOAL]', 'NO: 1', 'JENIS: PG', 'BOBOT: 2', 'KESULITAN: Mudah',
         'SOAL: Zat hijau daun yang berfungsi menyerap cahaya matahari pada proses fotosintesis disebut...',
@@ -1935,7 +1997,11 @@
         'PEMBAHASAN: Planet terdekat adalah Merkurius.', '',
         '[SOAL]', 'NO: 5', 'JENIS: ESSAY', 'BOBOT: 10', 'KESULITAN: Sedang',
         'SOAL: Jelaskan perbedaan besaran pokok dan besaran turunan beserta contohnya!',
-        'PEMBAHASAN: Koreksi manual oleh guru.'
+        'PEMBAHASAN: Koreksi manual oleh guru.', '',
+        '[SOAL]', 'NO: 6', 'JENIS: PG+ESSAY', 'BOBOT: 5', 'KESULITAN: Sukar',
+        'SOAL: Sebuah benda bermassa 2 kg bergerak dengan kecepatan 4 m/s. Berapakah energi kinetiknya? Tuliskan alasan/langkah perhitungannya!',
+        'A. 8 Joule', 'B. 16 Joule', 'C. 32 Joule', 'D. 64 Joule', 'KUNCI: B',
+        'PEMBAHASAN: Ek = 1/2 * m * v^2 = 1/2 * 2 * 4^2 = 16 Joule. (Opsi PG dinilai otomatis, uraian alasan dikoreksi manual).'
       ];
       const escXml = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
       const bodyXml = lines.map(l => `<w:p><w:r><w:t xml:space="preserve">${escXml(l)}</w:t></w:r></w:p>`).join('');
@@ -2067,6 +2133,7 @@
             else if (rt === 'MENJODOHKAN') item.QuestionType = 'MENJODOHKAN';
             else if (['BENAR_SALAH','BENAR/SALAH','BS'].includes(rt)) item.QuestionType = 'BENAR_SALAH';
             else if (['ESSAY','ESAI','URAIAN','ISIAN'].includes(rt)) item.QuestionType = 'ESSAY';
+            else if (['PG+ESSAY','PG_ESSAY','PG ESSAY','PG+ESAI','PG DAN ESSAY'].includes(rt)) item.QuestionType = 'PG_ESSAY';
             else { item.QuestionType = rt; item.errors.push(`Jenis soal "${rt}" tidak dikenali.`); }
             continue;
           }
@@ -2104,11 +2171,11 @@
             if (imgs[0] && !item.QuestionImageURL) item.QuestionImageURL = imgs[0];
           }
         }
-        if (item.QuestionType === 'PG') {
+        if (item.QuestionType === 'PG' || item.QuestionType === 'PG_ESSAY') {
           const k = item.AnswerKeyRaw.trim().toUpperCase();
           item.Options.forEach(o => { o.IsCorrect = (o.OptionLabel === k); });
           if (!item.QuestionText && !item.QuestionImageURL) item.errors.push('Teks soal kosong.');
-          if (item.Options.length < 4) item.errors.push('PG minimal 4 opsi.');
+          if (item.Options.length < 4) item.errors.push(item.QuestionType + ' minimal 4 opsi.');
           if (!k || !item.Options.some(o => o.IsCorrect)) item.errors.push('Kunci PG belum valid.');
         } else if (item.QuestionType === 'PGK') {
           const ks = item.AnswerKeyRaw.toUpperCase().split(/[\s,;]+/).filter(Boolean);
@@ -2160,17 +2227,161 @@
           }
         }
 
-        // 3. Panggil PostgreSQL RPC cbt_api() di Supabase
+        // 3. Panggil PostgreSQL RPC cbt_api() di Supabase dengan sinkronisasi penuh PG + Essay
         const sb = getSupabaseClient();
+
+        // Intercept saveQuestionItem untuk PG_ESSAY agar tersimpan ke Supabase tanpa ditolak constraint RPC
+        if (funcName === 'saveQuestionItem' && cleanArgs[1] && cleanArgs[1].QuestionType === 'PG_ESSAY') {
+          const qPayload = { ...cleanArgs[1], QuestionType: 'PG', Discussion: '[PG_ESSAY]' + (cleanArgs[1].Discussion || '') };
+          const { data: saveRes, error: saveErr } = await sb.rpc('cbt_api', { p_action: 'saveQuestionItem', p_args: [cleanArgs[0], qPayload] });
+          if (saveErr) throw new Error(saveErr.message);
+          if (saveRes && saveRes.success && saveRes.QuestionID) {
+            await sb.from('questions').update({ QuestionType: 'PG_ESSAY', Discussion: cleanArgs[1].Discussion || '' }).eq('QuestionID', saveRes.QuestionID);
+          }
+          if (loadingMsg) hideLoading();
+          return saveRes;
+        }
+
+        // Intercept startOrResumeExam agar soal PG_ESSAY tetap merender opsi PG teracak + kotak Essay
+        if (funcName === 'startOrResumeExam') {
+          const { data: startRes, error: startErr } = await sb.rpc('cbt_api', { p_action: 'startOrResumeExam', p_args: cleanArgs });
+          if (startErr) throw new Error(startErr.message);
+          if (startRes && startRes.success && Array.isArray(startRes.questions)) {
+            const pgEssayIds = startRes.questions.filter(q => q.QuestionType === 'PG_ESSAY').map(q => q.QuestionID);
+            if (pgEssayIds.length > 0 && startRes.exam && startRes.exam.ExamID) {
+              const { data: eqRows } = await sb.from('exam_questions').select('QuestionID, QuestionSnapshotJSON').eq('ExamID', startRes.exam.ExamID).in('QuestionID', pgEssayIds);
+              const { data: partRow } = await sb.from('exam_participants').select('OptionOrderJSON').eq('ParticipantID', startRes.participantId).single();
+              let optOrderMap = {};
+              try { optOrderMap = JSON.parse((partRow && partRow.OptionOrderJSON) || '{}'); } catch(e) {}
+              const snapMap = {};
+              (eqRows || []).forEach(r => { try { snapMap[r.QuestionID] = JSON.parse(r.QuestionSnapshotJSON); } catch(e) {} });
+              startRes.questions.forEach(q => {
+                if (q.QuestionType === 'PG_ESSAY' && snapMap[q.QuestionID]) {
+                  const rawOpts = snapMap[q.QuestionID].Options || [];
+                  const ord = optOrderMap[q.QuestionID];
+                  if (Array.isArray(ord) && ord.length > 0) {
+                    q.Options = ord.map(lbl => rawOpts.find(o => o.OptionLabel === lbl)).filter(Boolean).map(o => ({
+                      OptionLabel: o.OptionLabel, OptionText: o.OptionText || '', OptionImageURL: o.OptionImageURL || ''
+                    }));
+                  } else {
+                    q.Options = rawOpts.map(o => ({ OptionLabel: o.OptionLabel, OptionText: o.OptionText || '', OptionImageURL: o.OptionImageURL || '' }));
+                  }
+                }
+              });
+            }
+          }
+          if (loadingMsg) hideLoading();
+          return startRes;
+        }
+
+        // Intercept submitStudentExam untuk sinkronisasi perhitungan nilai otomatis PG dari soal PG+Essay
+        if (funcName === 'submitStudentExam') {
+          const pid = cleanArgs[1];
+          const { data: subRes, error: subErr } = await sb.rpc('cbt_api', { p_action: 'submitStudentExam', p_args: cleanArgs });
+          if (subErr) throw new Error(subErr.message);
+          if (subRes && subRes.success && pid) {
+            await syncPgEssayGradingAfterSubmit(sb, pid, subRes);
+          }
+          if (loadingMsg) hideLoading();
+          return subRes;
+        }
+
         const { data, error } = await sb.rpc('cbt_api', { p_action: funcName, p_args: cleanArgs });
         if (error) throw new Error(error.message);
         if (loadingMsg) hideLoading();
         return data;
       } catch (err) {
         if (loadingMsg) hideLoading();
-        const msg = (err && err.message) ? err.message : String(err);
+        let msg = (err && err.message) ? err.message : String(err);
+        if (msg.includes('Failed to fetch')) {
+          msg = 'Gagal terhubung ke server Supabase (Failed to fetch). Pastikan Project URL benar, proyek Supabase tidak dalam status Paused, dan koneksi internet lancar.';
+        }
         showToast(msg, 'error');
         throw err;
+      }
+    }
+
+    async function syncPgEssayGradingAfterSubmit(sb, participantId, subRes) {
+      try {
+        const { data: part } = await sb.from('exam_participants').select('*').eq('ParticipantID', participantId).single();
+        if (!part) return;
+        const { data: exam } = await sb.from('exams').select('*').eq('ExamID', part.ExamID).single();
+        const { data: eqList } = await sb.from('exam_questions').select('*').eq('ExamID', part.ExamID);
+        const { data: ansList } = await sb.from('answers').select('*').eq('ParticipantID', participantId);
+        if (!eqList || !ansList) return;
+
+        const hasPgEssay = eqList.some(eq => {
+          try { return JSON.parse(eq.QuestionSnapshotJSON).QuestionType === 'PG_ESSAY'; } catch(e) { return false; }
+        });
+        if (!hasPgEssay) return;
+
+        let totObt = 0, totMax = 0, corr = 0, wrong = 0, unans = 0;
+        for (const eq of eqList) {
+          const snap = JSON.parse(eq.QuestionSnapshotJSON || '{}');
+          const ansRow = ansList.find(a => a.QuestionID === eq.QuestionID);
+          const w = parseFloat(snap.Weight) || 1;
+          let parsedAns = null;
+          if (ansRow && ansRow.StudentAnswerJSON) {
+            try { parsedAns = JSON.parse(ansRow.StudentAnswerJSON); } catch(e) { parsedAns = ansRow.StudentAnswerJSON; }
+          }
+
+          if (snap.QuestionType === 'PG_ESSAY') {
+            const chosenOpt = (parsedAns && typeof parsedAns === 'object') ? String(parsedAns.choice || '').trim().toUpperCase() : String(parsedAns || '').trim().toUpperCase();
+            const essayReason = (parsedAns && typeof parsedAns === 'object') ? String(parsedAns.essay || '').trim() : '';
+            const keyOpt = String(snap.AnswerKey || '').trim().toUpperCase();
+            const isPgCorrect = (chosenOpt !== '' && chosenOpt === keyOpt);
+            const scoreObt = isPgCorrect ? w : 0;
+
+            totObt += scoreObt;
+            totMax += w;
+            if (!chosenOpt && !essayReason) unans++;
+            else if (isPgCorrect) corr++;
+            else wrong++;
+
+            if (ansRow) {
+              await sb.from('answers').update({
+                ScoreObtained: scoreObt,
+                MaxScore: w,
+                IsCorrect: isPgCorrect ? 'TRUE' : 'FALSE'
+              }).eq('AnswerID', ansRow.AnswerID);
+            }
+          } else if (snap.QuestionType === 'ESSAY') {
+            if (!parsedAns || String(parsedAns).trim() === '') unans++;
+          } else {
+            totObt += parseFloat(ansRow ? ansRow.ScoreObtained : 0) || 0;
+            totMax += parseFloat(ansRow ? ansRow.MaxScore : w) || 0;
+            const isC = String(ansRow ? ansRow.IsCorrect : '').toUpperCase() === 'TRUE';
+            const isEmpty = !parsedAns || (Array.isArray(parsedAns) && parsedAns.length === 0) || (typeof parsedAns === 'object' && Object.keys(parsedAns).length === 0);
+            if (isEmpty) unans++;
+            else if (isC) corr++;
+            else wrong++;
+          }
+        }
+
+        const finalGrade = totMax > 0 ? Math.round(((totObt / totMax) * 100) * 100) / 100 : 0;
+        const kkm = exam ? (parseFloat(exam.KKM) || 75) : 75;
+        const isPassed = finalGrade >= kkm ? 'TUNTAS' : 'BELUM TUNTAS';
+
+        await sb.from('results').update({
+          TotalScoreObtained: Math.round(totObt * 100) / 100,
+          TotalMaxScore: Math.round(totMax * 100) / 100,
+          FinalGrade: finalGrade,
+          CorrectCount: corr,
+          WrongCount: wrong,
+          UnansweredCount: unans,
+          IsPassed: isPassed
+        }).eq('ParticipantID', participantId);
+
+        if (subRes && subRes.showScore && subRes.result) {
+          subRes.result.FinalGrade = finalGrade;
+          subRes.result.IsPassed = isPassed;
+          subRes.result.CorrectCount = corr;
+          subRes.result.WrongCount = wrong;
+          subRes.result.TotalScoreObtained = Math.round(totObt * 100) / 100;
+          subRes.result.TotalMaxScore = Math.round(totMax * 100) / 100;
+        }
+      } catch (e) {
+        console.error('Sync PG+Essay grading error:', e);
       }
     }
 
@@ -2202,6 +2413,10 @@
         } catch (e) {}
         localStorage.removeItem('CBT_PRO_SESSION_TOKEN');
         STATE.token = '';
+      }
+      if (!isSupabaseConfigured()) {
+        openSupabaseSetupModal();
+        return;
       }
       // Ambil identitas sekolah untuk halaman login
       try {
@@ -2499,11 +2714,11 @@
           </div>
           <div class="form-group">
             <label>Username Login *</label>
-            <input type="hidden" id="mdlTchUser" class="form-control" value="${escapeHtml(t.Username || '')}" required>
+            <input type="text" id="mdlTchUser" class="form-control" value="${escapeHtml(t.Username || '')}" required>
           </div>
           <div class="form-group">
             <label>Password ${teacherId ? '(Kosongkan jika tidak diubah)' : '*'}</label>
-            <input type="hidden" id="mdlTchPass" class="form-control" placeholder="${teacherId ? 'Biarkan kosong jika tetap' : 'Masukkan password'}">
+            <input type="password" id="mdlTchPass" class="form-control" placeholder="${teacherId ? 'Biarkan kosong jika tetap' : 'Masukkan password'}">
           </div>
           <div class="form-group">
             <label>Nomor HP / WhatsApp</label>
@@ -3049,6 +3264,7 @@
               <option value="MENJODOHKAN" ${q.QuestionType === 'MENJODOHKAN' ? 'selected' : ''}>Menjodohkan (Pasangan Pernyataan & Jawaban)</option>
               <option value="BENAR_SALAH" ${q.QuestionType === 'BENAR_SALAH' ? 'selected' : ''}>Benar atau Salah (Multi Pernyataan)</option>
               <option value="ESSAY" ${q.QuestionType === 'ESSAY' ? 'selected' : ''}>Essay / Uraian (Tidak Diperiksa Otomatis)</option>
+              <option value="PG_ESSAY" ${q.QuestionType === 'PG_ESSAY' ? 'selected' : ''}>PG + Essay (Pilihan Ganda Otomatis + Uraian Alasan)</option>
             </select>
           </div>
           <div class="form-group">
@@ -3113,6 +3329,10 @@
           <i class="fa-solid fa-pen-nib"></i> <strong>Mode Soal Essay / Uraian:</strong> Soal ini tidak diperiksa secara otomatis oleh sistem. Siswa akan mengetik jawaban uraian secara bebas, dan seluruh jawaban siswa dapat dibaca maupun diekspor oleh Guru di menu <strong>Laporan Hasil Ujian</strong>.
         </div>
 
+        <div id="mdlPgEssayInfoBox" class="card ${q.QuestionType === 'PG_ESSAY' ? '' : 'hidden'}" style="padding:14px; background:#eff6ff; border:1px solid #93c5fd; color:#1e40af; font-size:13px;">
+          <i class="fa-solid fa-layer-group"></i> <strong>Mode Soal PG + Essay:</strong> Siswa memilih 1 opsi jawaban PG (dinilai otomatis sesuai bobot soal) sekaligus menuliskan alasan/uraian penjelasan di kolom Essay di bawahnya (dapat dibaca & diekspor Guru).
+        </div>
+
         <div class="card" style="background:#f0f9ff; border:1px solid #bae6fd; padding:14px; margin-bottom:16px;">
           <div style="font-weight:700; font-size:12.5px; color:var(--primary-dark); margin-bottom:8px; display:flex; align-items:center; gap:6px;">
             <i class="fa-solid fa-eye"></i> Preview Tampilan Siswa (Realtime & MathJax)
@@ -3141,14 +3361,16 @@
       document.getElementById('mdlScoringModeWrap').classList.toggle('hidden', qType !== 'PGK');
       const optCard = document.getElementById('mdlOptionsCard');
       const essayBox = document.getElementById('mdlEssayInfoBox');
+      const pgEssayBox = document.getElementById('mdlPgEssayInfoBox');
       if (optCard) optCard.classList.toggle('hidden', qType === 'ESSAY');
       if (essayBox) essayBox.classList.toggle('hidden', qType !== 'ESSAY');
+      if (pgEssayBox) pgEssayBox.classList.toggle('hidden', qType !== 'PG_ESSAY');
       if (qType === 'ESSAY') {
         window._editorCurrentOptions = [];
         renderEditorOptionsRows();
         return;
       }
-      if (qType === 'PG' || qType === 'PGK') {
+      if (qType === 'PG' || qType === 'PGK' || qType === 'PG_ESSAY') {
         if (window._editorCurrentOptions.length < 4) {
           window._editorCurrentOptions = ['A', 'B', 'C', 'D'].map((lbl, i) => ({
             OptionLabel: lbl, OptionText: '', OptionImageURL: '', PairText: '', IsCorrect: i === 0 ? 'TRUE' : 'FALSE'
@@ -3175,13 +3397,13 @@
       const qType = document.getElementById('mdlQType').value;
       const updated = [];
       rows.forEach((row, idx) => {
-        const label = (qType === 'PG' || qType === 'PGK') ? String.fromCharCode(65 + idx) : String(idx + 1);
+        const label = (qType === 'PG' || qType === 'PGK' || qType === 'PG_ESSAY') ? String.fromCharCode(65 + idx) : String(idx + 1);
         const text = row.querySelector('.opt-text-input').value;
         const imgUrl = row.querySelector('.opt-img-url').value;
         let pairText = '';
         let isCorrect = 'FALSE';
 
-        if (qType === 'PG') {
+        if (qType === 'PG' || qType === 'PG_ESSAY') {
           const radio = row.querySelector('.opt-correct-radio');
           isCorrect = (radio && radio.checked) ? 'TRUE' : 'FALSE';
         } else if (qType === 'PGK') {
@@ -3210,7 +3432,7 @@
       syncEditorDOMToOptionsState();
       const qType = document.getElementById('mdlQType').value;
       const nextIdx = window._editorCurrentOptions.length;
-      const nextLabel = (qType === 'PG' || qType === 'PGK') ? String.fromCharCode(65 + nextIdx) : String(nextIdx + 1);
+      const nextLabel = (qType === 'PG' || qType === 'PGK' || qType === 'PG_ESSAY') ? String.fromCharCode(65 + nextIdx) : String(nextIdx + 1);
       window._editorCurrentOptions.push({
         OptionLabel: nextLabel,
         OptionText: '',
@@ -3242,11 +3464,11 @@
       const opts = window._editorCurrentOptions || [];
 
       container.innerHTML = opts.map((o, idx) => {
-        const label = (qType === 'PG' || qType === 'PGK') ? String.fromCharCode(65 + idx) : String(idx + 1);
+        const label = (qType === 'PG' || qType === 'PGK' || qType === 'PG_ESSAY') ? String.fromCharCode(65 + idx) : String(idx + 1);
         const isChecked = String(o.IsCorrect).toUpperCase() === 'TRUE' || o.IsCorrect === true;
 
         let keyControlHtml = '';
-        if (qType === 'PG') {
+        if (qType === 'PG' || qType === 'PG_ESSAY') {
           keyControlHtml = `
             <label style="display:flex; align-items:center; gap:6px; font-weight:700; color:var(--primary-dark); cursor:pointer;">
               <input type="radio" name="pgKeyRadio" class="opt-correct-radio" onchange="updateRealtimeQuestionPreview()" ${isChecked ? 'checked' : ''}> Kunci (${label})
@@ -3453,7 +3675,7 @@
 
         const optsHtml = q.QuestionType === 'ESSAY'
           ? '<span class="badge badge-yellow">Soal Uraian (Jawaban Teks Bebas - Koreksi Manual)</span>'
-          : (q.Options || []).map(o => {
+          : (q.QuestionType === 'PG_ESSAY' ? '<div style="margin-bottom:6px;"><span class="badge badge-blue">PG (Otomatis) + Essay Alasan (Manual)</span></div>' : '') + (q.Options || []).map(o => {
           const oImg = o.OptionImageURL
             ? `<br><img src="${escapeHtml(o.OptionImageURL)}" style="max-height:55px; border-radius:4px; margin-top:4px;">`
             : '';
@@ -3528,6 +3750,7 @@
               <option value="MENJODOHKAN" ${q.QuestionType === 'MENJODOHKAN' ? 'selected' : ''}>MENJODOHKAN</option>
               <option value="BENAR_SALAH" ${q.QuestionType === 'BENAR_SALAH' ? 'selected' : ''}>BENAR_SALAH</option>
               <option value="ESSAY" ${q.QuestionType === 'ESSAY' ? 'selected' : ''}>ESSAY</option>
+              <option value="PG_ESSAY" ${q.QuestionType === 'PG_ESSAY' ? 'selected' : ''}>PG+ESSAY</option>
             </select>
           </div>
           <div class="form-group">
@@ -3594,7 +3817,7 @@
       if (q.QuestionType === 'ESSAY') q.AnswerKeyRaw = 'KOREKSI_MANUAL';
       q.errors = [];
       if (!q.QuestionText && !q.QuestionImageURL) q.errors.push('Teks soal kosong.');
-      if ((q.QuestionType === 'PG' || q.QuestionType === 'PGK') && !q.Options.some(o => o.IsCorrect)) {
+      if ((q.QuestionType === 'PG' || q.QuestionType === 'PGK' || q.QuestionType === 'PG_ESSAY') && !q.Options.some(o => o.IsCorrect)) {
         q.errors.push('Kunci jawaban belum cocok dengan opsi.');
       }
       q.isValid = (q.errors.length === 0);
@@ -4194,17 +4417,24 @@
 
       const s = res.summary;
       const rowsHtml = (res.details || []).map(d => {
-        const stuAnsStr = typeof d.StudentAnswer === 'object' ? JSON.stringify(d.StudentAnswer) : String(d.StudentAnswer || '-');
-        const keyStr = typeof d.AnswerKey === 'object' ? JSON.stringify(d.AnswerKey) : String(d.AnswerKey || '-');
+        const isPgEssay = d.QuestionType === 'PG_ESSAY';
         const isEssay = d.QuestionType === 'ESSAY';
+        let stuAnsHtml = '';
+        if (isPgEssay && d.StudentAnswer && typeof d.StudentAnswer === 'object') {
+          stuAnsHtml = `<div><strong>PG:</strong> ${escapeHtml(d.StudentAnswer.choice || '-')}</div><div style="margin-top:4px; white-space:pre-wrap; background:#fefce8; padding:6px; border-radius:6px;"><strong>Alasan:</strong> ${escapeHtml(d.StudentAnswer.essay || '(Kosong)')}</div>`;
+        } else {
+          const stuAnsStr = typeof d.StudentAnswer === 'object' ? JSON.stringify(d.StudentAnswer) : String(d.StudentAnswer || '-');
+          stuAnsHtml = `<strong>${escapeHtml(stuAnsStr)}</strong>`;
+        }
+        const keyStr = typeof d.AnswerKey === 'object' ? JSON.stringify(d.AnswerKey) : String(d.AnswerKey || '-');
         return `
           <tr>
             <td><strong>#${d.Number}</strong></td>
             <td><span class="badge ${isEssay ? 'badge-yellow' : 'badge-blue'}">${escapeHtml(d.QuestionType)}</span></td>
             <td>${formatRichText(d.QuestionText)}</td>
-            <td style="${isEssay ? 'white-space:pre-wrap; min-width:220px; background:#fefce8;' : ''}"><strong>${escapeHtml(stuAnsStr)}</strong></td>
+            <td style="${(isEssay || isPgEssay) ? 'white-space:pre-wrap; min-width:220px; background:#fefce8;' : ''}">${stuAnsHtml}</td>
             <td>${isEssay ? '<span class="badge badge-yellow">Koreksi Manual</span>' : `<span class="badge badge-green">${escapeHtml(keyStr)}</span>`}</td>
-            <td>${isEssay ? '<span class="badge badge-gray">Manual</span>' : `<strong>${d.ScoreObtained} / ${d.MaxScore}</strong>`}</td>
+            <td>${isEssay ? '<span class="badge badge-gray">Manual</span>' : `<strong>${d.ScoreObtained} / ${d.MaxScore}</strong>${isPgEssay ? '<div style="font-size:10.5px; color:var(--text-muted);">(Skor PG)</div>' : ''}`}</td>
             <td style="font-size:12px;">${escapeHtml(d.Discussion)}</td>
           </tr>
         `;
@@ -4421,8 +4651,8 @@
     function isAnswerFilled(val) {
       if (val === null || val === undefined || val === '') return false;
       if (Array.isArray(val)) return val.length > 0;
-      if (typeof val === 'object') return Object.keys(val).some(k => val[k] !== '' && val[k] !== null && val[k] !== undefined);
-      return true;
+      if (typeof val === 'object') return Object.keys(val).some(k => String(val[k] || '').trim() !== '');
+      return String(val).trim() !== '';
     }
 
     function renderExamNavGrid() {
@@ -4467,7 +4697,8 @@
         PGK: 'PILIHAN GANDA KOMPLEKS (Bisa Pilih Lebih dari 1)',
         MENJODOHKAN: 'MENJODOHKAN PASANGAN',
         BENAR_SALAH: 'PERNYATAAN BENAR / SALAH',
-        ESSAY: 'SOAL ESSAY / URAIAN (Jawaban Ketik Bebas)'
+        ESSAY: 'SOAL ESSAY / URAIAN (Jawaban Ketik Bebas)',
+        PG_ESSAY: 'PG + ESSAY (Pilih Jawaban & Tuliskan Alasan)'
       };
       document.getElementById('runnerQTypeBadge').textContent = typeLabels[q.QuestionType] || q.QuestionType;
       document.getElementById('runnerDoubtCheckbox').checked = Boolean(saved.isDoubt);
@@ -4601,6 +4832,49 @@
               onblur="flushEssayAutoSave('${q.QuestionID}')">${escapeHtml(curText)}</textarea>
             <div style="font-size:12px; color:var(--text-muted); margin-top:6px;">
               * Jawaban Anda tersimpan otomatis ke server beberapa saat setelah Anda mengetik.
+            </div>
+          </div>
+        `;
+      } else if (q.QuestionType === 'PG_ESSAY') {
+        const ansObj = (typeof saved.answer === 'object' && saved.answer !== null)
+          ? saved.answer
+          : { choice: (saved.answer ? String(saved.answer) : ''), essay: '' };
+        const curChoice = String(ansObj.choice || '');
+        const curEssay = String(ansObj.essay || '');
+
+        const pgHtml = (q.Options || []).map(opt => {
+          const selected = curChoice === String(opt.OptionLabel);
+          const imgHtml = opt.OptionImageURL
+            ? `<img src="${escapeHtml(opt.OptionImageURL)}" class="q-image-preview" style="max-height:180px;">`
+            : '';
+          return `
+            <div class="option-choice-card ${selected ? 'selected' : ''}" onclick="handleSelectPgEssayChoice('${q.QuestionID}', '${escapeHtml(opt.OptionLabel)}')">
+              <input type="radio" name="runnerPgEssayOpt" ${selected ? 'checked' : ''} style="margin-top:4px; transform:scale(1.2);">
+              <div style="flex:1;">
+                <div><strong>${escapeHtml(opt.OptionLabel)}.</strong> ${formatRichText(opt.OptionText)}</div>
+                ${imgHtml}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        area.innerHTML = `
+          <div style="margin-bottom:18px;">
+            <div style="font-weight:700; font-size:13px; color:var(--primary-dark); margin-bottom:10px;">
+              <i class="fa-solid fa-circle-dot"></i> Bagian 1: Pilih Jawaban Pilihan Ganda
+            </div>
+            ${pgHtml}
+          </div>
+          <div style="background:#f8fafc; padding:16px; border-radius:10px; border:1px solid var(--border);">
+            <label style="display:block; font-weight:700; margin-bottom:8px; color:var(--primary-dark);">
+              <i class="fa-solid fa-pen-nib"></i> Bagian 2: Tuliskan Alasan / Penjelasan Uraian Anda
+            </label>
+            <textarea id="runnerPgEssayTextarea" class="form-control" rows="5" style="font-size:14.5px; line-height:1.6;"
+              placeholder="Ketik alasan atau langkah penyelesaian jawaban Anda di sini..."
+              oninput="handleInputPgEssayText('${q.QuestionID}', this.value)"
+              onblur="flushEssayAutoSave('${q.QuestionID}')">${escapeHtml(curEssay)}</textarea>
+            <div style="font-size:12px; color:var(--text-muted); margin-top:6px;">
+              * Pilihan ganda dinilai otomatis oleh sistem, sedangkan uraian alasan akan diperiksa oleh guru.
             </div>
           </div>
         `;
@@ -5012,9 +5286,9 @@
         const txt = formatRichText(o.OptionText);
         const oImg = o.OptionImageURL ? `<br><img src="${escapeHtml(o.OptionImageURL)}" style="max-height:110px; border-radius:4px; margin-top:4px;">` : '';
         const pair = (qType === 'MENJODOHKAN' || qType === 'BENAR_SALAH') ? ` &rarr; <span class="badge badge-blue">${escapeHtml(o.PairText)}</span>` : '';
-        const badge = (String(o.IsCorrect).toUpperCase() === 'TRUE' && (qType === 'PG' || qType === 'PGK')) ? ' <span class="badge badge-green">Kunci</span>' : '';
+        const badge = (String(o.IsCorrect).toUpperCase() === 'TRUE' && (qType === 'PG' || qType === 'PGK' || qType === 'PG_ESSAY')) ? ' <span class="badge badge-green">Kunci</span>' : '';
         return `<div style="padding:7px 10px; border:1px solid var(--border); border-radius:6px; margin-bottom:6px; background:#f8fafc;"><b>${lbl}.</b> ${txt}${pair}${badge}${oImg}</div>`;
-      }).join('');
+      }).join('') + (qType === 'PG_ESSAY' ? `<div style="margin-top:10px;"><label style="font-size:12px; font-weight:700; color:var(--primary-dark); display:block; margin-bottom:4px;">Kolom Alasan / Uraian Essay Siswa:</label><textarea class="form-control" rows="3" disabled placeholder="Area siswa menuliskan alasan / penjelasan jawaban..."></textarea></div>` : '');
 
       previewBox.innerHTML = `
         <div style="font-size:14.5px; line-height:1.6; margin-bottom:10px; white-space:pre-line;">${formatRichText(qText) || '<em style="color:var(--text-muted);">Ketik teks soal di atas untuk melihat tampilan realtime siswa...</em>'}</div>
@@ -5024,8 +5298,31 @@
       renderMathJax(previewBox);
     }
 
-    /* --- AUTO-SAVE DEBOUNCE UNTUK JAWABAN ESSAY SISWA --- */
+    /* --- HANDLER & AUTO-SAVE DEBOUNCE UNTUK PG + ESSAY DAN ESSAY SISWA --- */
     let _essaySaveTimer = null;
+    function handleSelectPgEssayChoice(questionId, optionLabel) {
+      const cur = STATE.examRunner.answers[questionId] || { answer: { choice: '', essay: '' }, isDoubt: false };
+      const prevObj = (typeof cur.answer === 'object' && cur.answer !== null) ? cur.answer : { choice: '', essay: '' };
+      cur.answer = { choice: optionLabel, essay: prevObj.essay || '' };
+      STATE.examRunner.answers[questionId] = cur;
+      renderCurrentExamQuestion();
+      renderExamNavGrid();
+      triggerAutoSaveAnswer(questionId);
+    }
+
+    function handleInputPgEssayText(questionId, textVal) {
+      const cur = STATE.examRunner.answers[questionId] || { answer: { choice: '', essay: '' }, isDoubt: false };
+      const prevObj = (typeof cur.answer === 'object' && cur.answer !== null) ? cur.answer : { choice: '', essay: '' };
+      cur.answer = { choice: prevObj.choice || '', essay: textVal };
+      STATE.examRunner.answers[questionId] = cur;
+      renderExamNavGrid();
+
+      if (_essaySaveTimer) clearTimeout(_essaySaveTimer);
+      _essaySaveTimer = setTimeout(() => {
+        triggerAutoSaveAnswer(questionId);
+      }, 900);
+    }
+
     function handleInputEssayAnswer(questionId, textVal) {
       const cur = STATE.examRunner.answers[questionId] || { answer: '', isDoubt: false };
       cur.answer = textVal;
@@ -5053,7 +5350,67 @@
         showToast('Pilih jadwal ujian terlebih dahulu pada dropdown di bawah.', 'warning');
         return;
       }
-      const res = await callBackend('getExamEssayAnswers', [STATE.token, examId], 'Memuat seluruh jawaban essay siswa...');
+      showLoading('Memuat seluruh jawaban Essay & PG+Essay siswa...');
+      let res = null;
+      try {
+        const sb = getSupabaseClient();
+        const { data: exam } = await sb.from('exams').select('*').eq('ExamID', examId).single();
+        const { data: eqs } = await sb.from('exam_questions').select('*').eq('ExamID', examId).order('OrderNumber', { ascending: true });
+        const { data: parts } = await sb.from('exam_participants').select('*').eq('ExamID', examId).eq('Status', 'SUBMITTED').order('ClassName').order('StudentName');
+        const { data: anss } = await sb.from('answers').select('*').eq('ExamID', examId);
+
+        const essayQs = (eqs || []).map(eq => {
+          const snap = JSON.parse(eq.QuestionSnapshotJSON || '{}');
+          return { OrderNumber: eq.OrderNumber, QuestionID: eq.QuestionID, QuestionType: snap.QuestionType, QuestionText: snap.QuestionText || '', Weight: snap.Weight || 1 };
+        }).filter(q => q.QuestionType === 'ESSAY' || q.QuestionType === 'PG_ESSAY');
+
+        if (essayQs.length === 0) {
+          hideLoading();
+          showToast('Ujian ini tidak memiliki soal bertipe Essay atau PG+Essay.', 'warning');
+          return;
+        }
+
+        const rows = [];
+        (parts || []).forEach(p => {
+          essayQs.forEach(q => {
+            const a = (anss || []).find(x => x.ParticipantID === p.ParticipantID && x.QuestionID === q.QuestionID);
+            let ansDisplay = '(Tidak Dijawab)';
+            if (a && a.StudentAnswerJSON) {
+              try {
+                const parsed = JSON.parse(a.StudentAnswerJSON);
+                if (q.QuestionType === 'PG_ESSAY' && parsed && typeof parsed === 'object') {
+                  ansDisplay = `[Pilihan PG: ${parsed.choice || '-'}]
+Alasan Essay: ${parsed.essay || '(Tidak diisi)'}`;
+                } else if (parsed) {
+                  ansDisplay = String(parsed);
+                }
+              } catch (e) {
+                ansDisplay = String(a.StudentAnswerJSON);
+              }
+            }
+            rows.push({
+              ParticipantID: p.ParticipantID,
+              NIS: p.NIS,
+              StudentName: p.StudentName,
+              ClassName: p.ClassName,
+              SubmitTime: p.SubmitTime,
+              QuestionNumber: q.OrderNumber,
+              QuestionID: q.QuestionID,
+              QuestionType: q.QuestionType,
+              QuestionText: q.QuestionText,
+              Weight: q.Weight,
+              StudentAnswer: ansDisplay
+            });
+          });
+        });
+
+        res = { success: true, exam: exam || {}, essayQuestions: essayQs, rows };
+        hideLoading();
+      } catch (err) {
+        hideLoading();
+        res = await callBackend('getExamEssayAnswers', [STATE.token, examId], 'Memuat seluruh jawaban essay siswa...');
+      }
+
       if (!res || !res.success) {
         showToast((res && res.message) ? res.message : 'Gagal memuat jawaban essay.', 'warning');
         return;
