@@ -5462,24 +5462,53 @@
       tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:20px;"><i class="fa-solid fa-spinner fa-spin"></i> Memuat data monitoring peserta ujian...</td></tr>';
 
       try {
+        // Pastikan data master siswa, kelas, dan ujian sudah tersedia di STATE
+        if (!STATE.master.students || STATE.master.students.length === 0) {
+          const bundleRes = await callBackend('getTeacherDashboardBundle', [STATE.token], null);
+          if (bundleRes && bundleRes.success) {
+            STATE.master.students = bundleRes.students || [];
+            STATE.master.classes = bundleRes.classes || [];
+            STATE.master.exams = bundleRes.exams || [];
+            populateDropdownFilters();
+          }
+        }
+
         const sb = getSupabaseClient();
 
-        // 1. Ambil data terbaru students, classes, exams, users, dan exam_participants langsung dari Supabase
-        const [stRes, clsRes, exRes, usrRes, partRes] = await Promise.all([
-          sb.from('students').select('*'),
-          sb.from('classes').select('*'),
-          sb.from('exams').select('*'),
-          sb.from('users').select('UserID, Username, FullName, Role, RefID, IsLoggedIn'),
+        // Ambil data secara aman (anti-gagal jika salah satu tabel dibatasi RLS)
+        const safeSelect = async (queryPromise) => {
+          try {
+            const res = await queryPromise;
+            return Array.isArray(res.data) ? res.data : [];
+          } catch (e) {
+            return [];
+          }
+        };
+
+        const [stData, clsData, exData, usrData, partData] = await Promise.all([
+          safeSelect(sb.from('students').select('*')),
+          safeSelect(sb.from('classes').select('*')),
+          safeSelect(sb.from('exams').select('*')),
+          safeSelect(sb.from('users').select('UserID, Username, FullName, Role, RefID, IsLoggedIn')),
           examId
-            ? sb.from('exam_participants').select('*').eq('ExamID', examId)
-            : sb.from('exam_participants').select('*')
+            ? safeSelect(sb.from('exam_participants').select('*').eq('ExamID', examId))
+            : safeSelect(sb.from('exam_participants').select('*'))
         ]);
 
-        const students = stRes.data || STATE.master.students || [];
-        const classes = clsRes.data || STATE.master.classes || [];
-        const exams = exRes.data || STATE.master.exams || [];
-        const users = usrRes.data || [];
-        const participants = partRes.data || [];
+        // Gunakan fallback dari STATE.master jika hasil query langsung kosong
+        const students = stData.length > 0 ? stData : (STATE.master.students || []);
+        const classes = clsData.length > 0 ? clsData : (STATE.master.classes || []);
+        const exams = exData.length > 0 ? exData : (STATE.master.exams || []);
+        const users = usrData;
+        let participants = partData;
+
+        // Coba ambil juga dari RPC backend jika ada endpoint getMonitoringList / getExamMonitoring
+        try {
+          const rpcRes = await callBackend('getExamMonitoring', [STATE.token, examId || ''], null);
+          if (rpcRes && rpcRes.success && Array.isArray(rpcRes.participants) && rpcRes.participants.length > 0) {
+            participants = rpcRes.participants;
+          }
+        } catch (e) {}
 
         const clsMap = {};
         classes.forEach(c => { clsMap[String(c.ClassID)] = c.ClassName; });
@@ -5497,27 +5526,31 @@
         const studentMap = {};
         students.forEach(s => { studentMap[String(s.StudentID)] = s; });
 
-        // 2. Susun daftar baris monitoring:
-        //    - Semua peserta dari exam_participants (yang sedang mengerjakan / selesai)
-        //    - Ditambah siswa yang sedang login aktif atau terdaftar pada ujian yang dipilih meskipun belum menekan Mulai
         const combinedRows = [];
+        const coveredStudentIds = new Set();
         const coveredStudentExamKey = new Set();
 
+        // 1. Masukkan semua peserta yang sudah tercatat di exam_participants
         participants.forEach(p => {
           const st = studentMap[String(p.StudentID)] || {};
-          if (classId && String(st.ClassID || '') !== String(classId)) return;
+          const stClassId = String(st.ClassID || p.ClassID || '');
+          if (classId && stClassId !== String(classId)) return;
 
           const ex = exMap[String(p.ExamID)] || {};
           const u = userByRefMap[String(p.StudentID)] || userByUsernameMap[String(st.Username || st.NIS || '').toLowerCase()] || {};
-          const isLogged = String(u.IsLoggedIn || st.IsLoggedIn || '').toUpperCase() === 'TRUE' || u.IsLoggedIn === true || st.IsLoggedIn === true;
+          const isLogged =
+            String(u.IsLoggedIn || '').toUpperCase() === 'TRUE' || u.IsLoggedIn === true ||
+            String(st.IsLoggedIn || '').toUpperCase() === 'TRUE' || st.IsLoggedIn === true;
 
+          coveredStudentIds.add(String(p.StudentID));
           coveredStudentExamKey.add(`${p.StudentID}_${p.ExamID}`);
+
           combinedRows.push({
-            ParticipantID: p.ParticipantID,
+            ParticipantID: p.ParticipantID || '',
             StudentID: p.StudentID,
-            NIS: st.NIS || '-',
-            StudentName: st.FullName || p.StudentName || 'Siswa Tidak Dikenal',
-            ClassName: clsMap[String(st.ClassID)] || st.ClassName || '-',
+            NIS: st.NIS || p.NIS || '-',
+            StudentName: st.FullName || p.StudentName || 'Siswa',
+            ClassName: clsMap[stClassId] || st.ClassName || p.ClassName || '-',
             ExamTitle: ex.ExamTitle || p.ExamTitle || '-',
             ExamStatus: p.Status || 'Sedang Mengerjakan',
             IsLoggedIn: isLogged,
@@ -5526,26 +5559,32 @@
           });
         });
 
-        // Tambahkan siswa yang sedang login atau termasuk peserta kelas ujian terpilih
+        // 2. Masukkan seluruh siswa lainnya agar selalu muncul di daftar Monitoring & Reset Login
         const targetExam = examId ? exMap[String(examId)] : null;
         const targetClassIds = targetExam
           ? String(targetExam.ClassIDs || '').split(',').map(x => x.trim()).filter(Boolean)
           : [];
 
         students.forEach(st => {
-          if (classId && String(st.ClassID) !== String(classId)) return;
-          const u = userByRefMap[String(st.StudentID)] || userByUsernameMap[String(st.Username || st.NIS || '').toLowerCase()] || {};
-          const isLogged = String(u.IsLoggedIn || st.IsLoggedIn || '').toUpperCase() === 'TRUE' || u.IsLoggedIn === true || st.IsLoggedIn === true;
+          const stId = String(st.StudentID);
+          const stClassId = String(st.ClassID || '');
+          if (classId && stClassId !== String(classId)) return;
+
+          const u = userByRefMap[stId] || userByUsernameMap[String(st.Username || st.NIS || '').toLowerCase()] || {};
+          const isLogged =
+            String(u.IsLoggedIn || '').toUpperCase() === 'TRUE' || u.IsLoggedIn === true ||
+            String(st.IsLoggedIn || '').toUpperCase() === 'TRUE' || st.IsLoggedIn === true;
 
           if (examId) {
-            if (!targetClassIds.includes(String(st.ClassID))) return;
-            if (coveredStudentExamKey.has(`${st.StudentID}_${examId}`)) return;
+            if (targetClassIds.length > 0 && !targetClassIds.includes(stClassId)) return;
+            if (coveredStudentExamKey.has(`${stId}_${examId}`)) return;
+
             combinedRows.push({
               ParticipantID: '',
-              StudentID: st.StudentID,
+              StudentID: stId,
               NIS: st.NIS || '-',
               StudentName: st.FullName || '-',
-              ClassName: clsMap[String(st.ClassID)] || st.ClassName || '-',
+              ClassName: clsMap[stClassId] || st.ClassName || '-',
               ExamTitle: targetExam ? targetExam.ExamTitle : '-',
               ExamStatus: 'Belum Mulai Ujian',
               IsLoggedIn: isLogged,
@@ -5553,47 +5592,24 @@
               MaxCheatCount: parseInt(targetExam?.MaxCheatCount, 10) || (getExamExtraConfigMap()[examId]?.MaxCheatCount || 0)
             });
           } else {
-            // Jika filter "Semua Ujian", tampilkan siswa yang belum punya participant record apabila sedang login aktif
-            const hasAnyPart = participants.some(p => String(p.StudentID) === String(st.StudentID));
-            if (!hasAnyPart && isLogged) {
-              combinedRows.push({
-                ParticipantID: '',
-                StudentID: st.StudentID,
-                NIS: st.NIS || '-',
-                StudentName: st.FullName || '-',
-                ClassName: clsMap[String(st.ClassID)] || st.ClassName || '-',
-                ExamTitle: 'Standby di Dashboard Siswa',
-                ExamStatus: 'Belum Mulai Ujian',
-                IsLoggedIn: true,
-                CheatCount: 0,
-                MaxCheatCount: 0
-              });
-            }
-          }
-        });
+            if (coveredStudentIds.has(stId)) return;
 
-        // Jika masih kosong juga, tampilkan seluruh siswa agar admin tetap bisa mengecek & mereset login setiap siswa
-        if (combinedRows.length === 0) {
-          students.forEach(st => {
-            if (classId && String(st.ClassID) !== String(classId)) return;
-            const u = userByRefMap[String(st.StudentID)] || userByUsernameMap[String(st.Username || st.NIS || '').toLowerCase()] || {};
-            const isLogged = String(u.IsLoggedIn || st.IsLoggedIn || '').toUpperCase() === 'TRUE' || u.IsLoggedIn === true || st.IsLoggedIn === true;
             combinedRows.push({
               ParticipantID: '',
-              StudentID: st.StudentID,
+              StudentID: stId,
               NIS: st.NIS || '-',
               StudentName: st.FullName || '-',
-              ClassName: clsMap[String(st.ClassID)] || st.ClassName || '-',
-              ExamTitle: '-',
+              ClassName: clsMap[stClassId] || st.ClassName || '-',
+              ExamTitle: isLogged ? 'Standby di Portal Siswa' : '-',
               ExamStatus: 'Belum Mengerjakan',
               IsLoggedIn: isLogged,
               CheatCount: 0,
               MaxCheatCount: 0
             });
-          });
-        }
+          }
+        });
 
-        // Urutkan: pelanggaran terbanyak -> sedang mengerjakan -> login aktif -> nama siswa
+        // Urutkan: pelanggaran terbanyak -> sedang mengerjakan -> login aktif -> kelas -> nama siswa
         combinedRows.sort((a, b) => {
           if (b.CheatCount !== a.CheatCount) return b.CheatCount - a.CheatCount;
           if (a.ExamStatus === 'Sedang Mengerjakan' && b.ExamStatus !== 'Sedang Mengerjakan') return -1;
@@ -5621,7 +5637,7 @@
       );
 
       if (rows.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:20px;">Tidak ada data peserta yang sesuai filter.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:20px;">Belum ada data siswa yang terdaftar atau sesuai filter pencarian.</td></tr>';
         return;
       }
 
@@ -5657,12 +5673,11 @@
       showLoading('Mereset status login siswa...');
       try {
         const sb = getSupabaseClient();
-        // Reset langsung pada tabel users & students agar dijamin terlepas dari kunci sesi
-        await sb.from('users').update({ IsLoggedIn: 'FALSE', SessionToken: '' }).eq('RefID', studentId);
-        await sb.from('students').update({ IsLoggedIn: 'FALSE' }).eq('StudentID', studentId);
         try {
           await sb.rpc('cbt_api', { p_action: 'resetStudentLogin', p_args: [STATE.token, studentId] });
         } catch (e) {}
+        await sb.from('users').update({ IsLoggedIn: 'FALSE', SessionToken: '' }).eq('RefID', studentId);
+        await sb.from('students').update({ IsLoggedIn: 'FALSE' }).eq('StudentID', studentId);
 
         hideLoading();
         showToast(`Status login siswa "${studentName}" berhasil direset.`, 'success');
@@ -5681,6 +5696,9 @@
       showLoading('Mereset status login seluruh siswa...');
       try {
         const sb = getSupabaseClient();
+        try {
+          await sb.rpc('cbt_api', { p_action: 'resetAllStudentsLogin', p_args: [STATE.token] });
+        } catch (e) {}
         await sb.from('users').update({ IsLoggedIn: 'FALSE', SessionToken: '' }).eq('Role', 'SISWA');
         await sb.from('students').update({ IsLoggedIn: 'FALSE' }).neq('StudentID', '');
         hideLoading();
