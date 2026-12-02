@@ -5402,13 +5402,61 @@
       renderMathJax(previewEl);
     }
 
-    /* ================= FITUR BARU 2: DETEKSI ANTI-CURANG (PINDAH TAB + BATAS MAKSIMAL) ================= */
+/* ================= FITUR BARU 2: DETEKSI ANTI-CURANG (PINDAH TAB + BATAS MAKSIMAL) ================= */
     let _cheatCount = 0;
     let _cheatListenerActive = false;
     let _lastCheatTimestamp = 0;
     let _isCheatAutoSubmitting = false;
 
-    // Sinkronkan jumlah pelanggaran terakhir & MaxCheatCount langsung dari Supabase saat ujian dimulai/dilanjutkan
+    function readRowCheatCount(row) {
+      if (!row) return 0;
+      const val = row.CheatCount ?? row.cheatcount ?? row.cheat_count ?? 0;
+      return parseInt(val, 10) || 0;
+    }
+
+    async function persistCheatCountToDatabase(participantId, count) {
+      const sb = getSupabaseClient();
+      // 1. Coba update langsung dengan nama kolom "CheatCount"
+      const res1 = await sb
+        .from('exam_participants')
+        .update({ CheatCount: count })
+        .eq('ParticipantID', participantId)
+        .select('ParticipantID');
+
+      if (!res1.error && Array.isArray(res1.data) && res1.data.length > 0) {
+        return true;
+      }
+
+      // 2. Fallback jika kolom di Postgres dibuat huruf kecil (cheatcount)
+      const res2 = await sb
+        .from('exam_participants')
+        .update({ cheatcount: count })
+        .eq('ParticipantID', participantId)
+        .select('ParticipantID');
+
+      if (!res2.error && Array.isArray(res2.data) && res2.data.length > 0) {
+        return true;
+      }
+
+      // 3. Fallback via RPC cbt_api (menembus RLS jika update langsung dibatasi)
+      try {
+        await sb.rpc('cbt_api', {
+          p_action: 'logCheatViolation',
+          p_args: [STATE.token, participantId, count]
+        });
+      } catch (e) {}
+
+      // 4. Simpan juga cadangan ke localStorage dengan key ParticipantID & StudentID
+      try {
+        const map = JSON.parse(localStorage.getItem('CBT_CHEAT_BACKUP_MAP') || '{}');
+        map[String(participantId)] = count;
+        if (STATE.session?.RefID) map[String(STATE.session.RefID)] = count;
+        localStorage.setItem('CBT_CHEAT_BACKUP_MAP', JSON.stringify(map));
+      } catch (e) {}
+
+      return false;
+    }
+
     async function syncAntiCheatStateFromServer() {
       try {
         const sb = getSupabaseClient();
@@ -5416,31 +5464,33 @@
         const pid = STATE.examRunner.participantId;
         if (!ex || !pid || STATE.examRunner.isPreviewMode) return;
 
-        // 1. Ambil MaxCheatCount terbaru langsung dari tabel exams di database
+        // Ambil MaxCheatCount terbaru dari tabel exams
         const { data: examRow } = await sb
           .from('exams')
-          .select('MaxCheatCount, MinSubmitMinutes')
+          .select('*')
           .eq('ExamID', ex.ExamID)
           .maybeSingle();
 
         if (examRow) {
-          if (examRow.MaxCheatCount !== null && examRow.MaxCheatCount !== undefined) {
-            ex.MaxCheatCount = parseInt(examRow.MaxCheatCount, 10) || 0;
+          const maxVal = examRow.MaxCheatCount ?? examRow.maxcheatcount ?? examRow.max_cheat_count;
+          if (maxVal !== null && maxVal !== undefined) {
+            ex.MaxCheatCount = parseInt(maxVal, 10) || 0;
           }
-          if (examRow.MinSubmitMinutes !== null && examRow.MinSubmitMinutes !== undefined) {
-            ex.MinSubmitMinutes = parseInt(examRow.MinSubmitMinutes, 10) || 0;
+          const minVal = examRow.MinSubmitMinutes ?? examRow.minsubmitminutes ?? examRow.min_submit_minutes;
+          if (minVal !== null && minVal !== undefined) {
+            ex.MinSubmitMinutes = parseInt(minVal, 10) || 0;
           }
         }
 
-        // 2. Ambil CheatCount terakhir siswa dari exam_participants agar tidak reset ke 0 saat refresh
+        // Ambil CheatCount terakhir siswa dari exam_participants
         const { data: partRow } = await sb
           .from('exam_participants')
-          .select('CheatCount')
+          .select('*')
           .eq('ParticipantID', pid)
           .maybeSingle();
 
-        if (partRow && partRow.CheatCount !== null && partRow.CheatCount !== undefined) {
-          _cheatCount = Math.max(_cheatCount, parseInt(partRow.CheatCount, 10) || 0);
+        if (partRow) {
+          _cheatCount = Math.max(_cheatCount, readRowCheatCount(partRow));
         }
 
         _isCheatAutoSubmitting = false;
@@ -5474,12 +5524,10 @@
       if (!runnerEl || runnerEl.classList.contains('hidden')) return;
       if (!STATE.examRunner.participantId) return;
 
-      // Debounce 2.5 detik agar 1 kali pindah tab tidak terhitung ganda oleh visibilitychange + blur
       const now = Date.now();
-      if (now - _lastCheatTimestamp < 2500) return;
+      if (now - _lastCheatTimestamp < 2000) return;
       _lastCheatTimestamp = now;
 
-      // Pastikan MaxCheatCount sudah ter-load dari server jika belum sempat terbaca
       const ex = STATE.examRunner.exam || {};
       if (ex.MaxCheatCount === undefined || ex.MaxCheatCount === null) {
         await syncAntiCheatStateFromServer();
@@ -5489,17 +5537,9 @@
       const maxCheat = parseInt(ex.MaxCheatCount, 10) || 0;
       updateCheatBadgeUI();
 
-      // Simpan laporan pelanggaran ke backend RPC dan langsung ke tabel exam_participants
-      callBackend('logCheatViolation', [STATE.token, STATE.examRunner.participantId, _cheatCount], null).catch(() => {});
-      try {
-        const sb = getSupabaseClient();
-        await sb
-          .from('exam_participants')
-          .update({ CheatCount: _cheatCount })
-          .eq('ParticipantID', STATE.examRunner.participantId);
-      } catch (e) {}
+      // Simpan hitungan pelanggaran ke database
+      await persistCheatCountToDatabase(STATE.examRunner.participantId, _cheatCount);
 
-      // Cek apakah sudah mencapai atau melewati batas maksimal pelanggaran
       if (maxCheat > 0 && _cheatCount >= maxCheat) {
         _isCheatAutoSubmitting = true;
         _cheatListenerActive = false;
@@ -5517,23 +5557,20 @@
       }
     }
 
-    // 1. Deteksi pindah tab / minimize browser
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         triggerCheatViolation('Dilarang berpindah tab atau menutup layar ujian');
       }
     });
 
-    // 2. Deteksi pindah jendela aplikasi lain / split screen
     window.addEventListener('blur', () => {
       setTimeout(() => {
         if (!document.hasFocus()) {
           triggerCheatViolation('Dilarang membuka aplikasi/jendela lain saat ujian');
         }
-      }, 300);
+      }, 250);
     });
 
-    // Jalankan sinkronisasi otomatis setiap kali layar ujian siswa dibuka
     const _origLaunchExamSession = launchExamSession;
     launchExamSession = async function(examId, examToken) {
       await _origLaunchExamSession(examId, examToken);
@@ -5644,7 +5681,7 @@
             ExamTitle: ex.ExamTitle || p.ExamTitle || '-',
             ExamStatus: p.Status || 'Sedang Mengerjakan',
             IsLoggedIn: isLogged,
-            CheatCount: parseInt(p.CheatCount, 10) || 0,
+            CheatCount: readRowCheatCount(p) || (JSON.parse(localStorage.getItem('CBT_CHEAT_BACKUP_MAP') || '{}')[String(p.ParticipantID)] || 0),
             MaxCheatCount: parseInt(ex.MaxCheatCount, 10) || (getExamExtraConfigMap()[p.ExamID]?.MaxCheatCount || 0)
           });
         });
