@@ -5405,52 +5405,142 @@
     /* ================= FITUR BARU 2: DETEKSI ANTI-CURANG (PINDAH TAB + BATAS MAKSIMAL) ================= */
     let _cheatCount = 0;
     let _cheatListenerActive = false;
+    let _lastCheatTimestamp = 0;
+    let _isCheatAutoSubmitting = false;
 
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) return;
-      if (!_cheatListenerActive) return;
-      if (STATE.examRunner.isPreviewMode) return;
-      const runnerEl = document.getElementById('examRunnerView');
-      if (!runnerEl || runnerEl.classList.contains('hidden')) return;
-      if (!STATE.examRunner.participantId) return;
+    // Sinkronkan jumlah pelanggaran terakhir & MaxCheatCount langsung dari Supabase saat ujian dimulai/dilanjutkan
+    async function syncAntiCheatStateFromServer() {
+      try {
+        const sb = getSupabaseClient();
+        const ex = STATE.examRunner.exam;
+        const pid = STATE.examRunner.participantId;
+        if (!ex || !pid || STATE.examRunner.isPreviewMode) return;
 
-      _cheatCount++;
+        // 1. Ambil MaxCheatCount terbaru langsung dari tabel exams di database
+        const { data: examRow } = await sb
+          .from('exams')
+          .select('MaxCheatCount, MinSubmitMinutes')
+          .eq('ExamID', ex.ExamID)
+          .maybeSingle();
+
+        if (examRow) {
+          if (examRow.MaxCheatCount !== null && examRow.MaxCheatCount !== undefined) {
+            ex.MaxCheatCount = parseInt(examRow.MaxCheatCount, 10) || 0;
+          }
+          if (examRow.MinSubmitMinutes !== null && examRow.MinSubmitMinutes !== undefined) {
+            ex.MinSubmitMinutes = parseInt(examRow.MinSubmitMinutes, 10) || 0;
+          }
+        }
+
+        // 2. Ambil CheatCount terakhir siswa dari exam_participants agar tidak reset ke 0 saat refresh
+        const { data: partRow } = await sb
+          .from('exam_participants')
+          .select('CheatCount')
+          .eq('ParticipantID', pid)
+          .maybeSingle();
+
+        if (partRow && partRow.CheatCount !== null && partRow.CheatCount !== undefined) {
+          _cheatCount = Math.max(_cheatCount, parseInt(partRow.CheatCount, 10) || 0);
+        }
+
+        _isCheatAutoSubmitting = false;
+        updateCheatBadgeUI();
+      } catch (e) {
+        console.warn('Gagal sinkronisasi status anti-cheat:', e);
+      }
+    }
+
+    function updateCheatBadgeUI() {
       const ex = STATE.examRunner.exam || {};
       const maxCheat = parseInt(ex.MaxCheatCount, 10) || 0;
-
       const badge = document.getElementById('cheatWarningBadge');
       const cntEl = document.getElementById('cheatBadgeCount');
       const maxEl = document.getElementById('cheatBadgeMax');
       if (badge && cntEl) {
-        badge.classList.remove('hidden');
+        if (_cheatCount > 0 || maxCheat > 0) {
+          badge.classList.remove('hidden');
+        }
         cntEl.textContent = _cheatCount;
         if (maxEl) {
           maxEl.textContent = maxCheat > 0 ? ` / ${maxCheat}` : '';
         }
       }
+    }
 
-      if (maxCheat > 0 && _cheatCount >= maxCheat) {
-        showToast(`PELANGGARAN MAKSIMAL (${_cheatCount}/${maxCheat}x)! Ujian Anda otomatis diakhiri dan dikumpulkan.`, 'error');
-      } else if (maxCheat > 0) {
-        showToast(`PERINGATAN (${_cheatCount}/${maxCheat}x): Dilarang berpindah tab! Jika mencapai ${maxCheat}x ujian otomatis dikumpulkan.`, 'warning');
-      } else {
-        showToast(`PERINGATAN (${_cheatCount}x): Dilarang berpindah tab atau keluar dari halaman ujian!`, 'warning');
+    async function triggerCheatViolation(reasonText) {
+      if (!_cheatListenerActive || _isCheatAutoSubmitting) return;
+      if (STATE.examRunner.isPreviewMode) return;
+      const runnerEl = document.getElementById('examRunnerView');
+      if (!runnerEl || runnerEl.classList.contains('hidden')) return;
+      if (!STATE.examRunner.participantId) return;
+
+      // Debounce 2.5 detik agar 1 kali pindah tab tidak terhitung ganda oleh visibilitychange + blur
+      const now = Date.now();
+      if (now - _lastCheatTimestamp < 2500) return;
+      _lastCheatTimestamp = now;
+
+      // Pastikan MaxCheatCount sudah ter-load dari server jika belum sempat terbaca
+      const ex = STATE.examRunner.exam || {};
+      if (ex.MaxCheatCount === undefined || ex.MaxCheatCount === null) {
+        await syncAntiCheatStateFromServer();
       }
 
-      // Simpan laporan pelanggaran ke backend dan database
+      _cheatCount += 1;
+      const maxCheat = parseInt(ex.MaxCheatCount, 10) || 0;
+      updateCheatBadgeUI();
+
+      // Simpan laporan pelanggaran ke backend RPC dan langsung ke tabel exam_participants
       callBackend('logCheatViolation', [STATE.token, STATE.examRunner.participantId, _cheatCount], null).catch(() => {});
       try {
         const sb = getSupabaseClient();
-        sb.from('exam_participants').update({ CheatCount: _cheatCount }).eq('ParticipantID', STATE.examRunner.participantId).then(() => {});
+        await sb
+          .from('exam_participants')
+          .update({ CheatCount: _cheatCount })
+          .eq('ParticipantID', STATE.examRunner.participantId);
       } catch (e) {}
 
-      // Jika batas maksimal kecurangan diatur (> 0) dan tercapai, otomatis kumpulkan ujian
+      // Cek apakah sudah mencapai atau melewati batas maksimal pelanggaran
       if (maxCheat > 0 && _cheatCount >= maxCheat) {
+        _isCheatAutoSubmitting = true;
+        _cheatListenerActive = false;
+        showToast(`PELANGGARAN MAKSIMAL (${_cheatCount}/${maxCheat}x)! Ujian Anda otomatis diakhiri dan dikumpulkan.`, 'error');
         setTimeout(() => {
           executeSubmitExam(false, true);
-        }, 700);
+        }, 600);
+        return;
+      }
+
+      if (maxCheat > 0) {
+        showToast(`PERINGATAN (${_cheatCount}/${maxCheat}x): ${reasonText}! Jika mencapai ${maxCheat}x ujian otomatis dikumpulkan.`, 'warning');
+      } else {
+        showToast(`PERINGATAN (${_cheatCount}x): ${reasonText}!`, 'warning');
+      }
+    }
+
+    // 1. Deteksi pindah tab / minimize browser
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        triggerCheatViolation('Dilarang berpindah tab atau menutup layar ujian');
       }
     });
+
+    // 2. Deteksi pindah jendela aplikasi lain / split screen
+    window.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (!document.hasFocus()) {
+          triggerCheatViolation('Dilarang membuka aplikasi/jendela lain saat ujian');
+        }
+      }, 300);
+    });
+
+    // Jalankan sinkronisasi otomatis setiap kali layar ujian siswa dibuka
+    const _origLaunchExamSession = launchExamSession;
+    launchExamSession = async function(examId, examToken) {
+      await _origLaunchExamSession(examId, examToken);
+      if (!STATE.examRunner.isPreviewMode && STATE.examRunner.participantId) {
+        await syncAntiCheatStateFromServer();
+      }
+    };
 
     /* ================= FITUR BARU 3: MONITORING UJIAN & RESET LOGIN (TERBACA AKURAT) ================= */
     async function loadMonitoringData() {
