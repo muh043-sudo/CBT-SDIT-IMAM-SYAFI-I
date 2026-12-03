@@ -5402,27 +5402,65 @@
       }
     });
 
-    async function handleResetStudentLogin(studentId, studentName) {
+   async function handleResetStudentLogin(studentId, studentName) {
       if (!confirm('Reset status login siswa "' + studentName + '" agar dapat masuk kembali di perangkatnya?')) return;
-      const res = await callBackend('resetStudentLogin', [STATE.token, studentId], 'Mereset sesi login siswa...');
-      if (res && res.success) {
-        showToast(res.message, 'success');
-        refreshTeacherData();
-        if (!document.getElementById('tabMonitoring').classList.contains('hidden')) {
-          loadMonitoringData();
+      showLoading('Mereset sesi login siswa...');
+      try {
+        const sb = getSupabaseClient();
+
+        // 1. Ubah status IsLoggedIn di tabel students menjadi false (coba dua variasi penulisan kolom)
+        let upd = await sb.from('students').update({ IsLoggedIn: false }).eq('StudentID', studentId).select('StudentID');
+        if (upd.error || !upd.data || upd.data.length === 0) {
+          await sb.from('students').update({ isloggedin: false }).eq('StudentID', studentId);
         }
-      } else {
-        showToast((res && res.message) || 'Gagal mereset login siswa.', 'error');
+
+        // 2. Hapus sesi aktif milik siswa tersebut di tabel sessions (jika tabel sessions ada)
+        await sb.from('sessions').delete().eq('RefID', studentId);
+        await sb.from('sessions').delete().eq('UserID', studentId);
+
+        // 3. Perbarui juga data lokal di memori agar tampilan langsung berubah
+        const stLocal = (STATE.master.students || []).find(s => String(s.StudentID) === String(studentId));
+        if (stLocal) stLocal.IsLoggedIn = false;
+
+        showToast('Login siswa "' + studentName + '" berhasil direset! Siswa dapat masuk kembali.', 'success');
+        renderStudentsTable();
+        if (!document.getElementById('tabMonitoring').classList.contains('hidden')) {
+          await loadMonitoringData();
+        }
+      } catch (err) {
+        showToast('Gagal mereset login siswa: ' + err.message, 'error');
+      } finally {
+        hideLoading();
       }
     }
 
     async function handleResetAllStudentsLogin() {
       if (!confirm('Reset status login SEMUA siswa yang sedang aktif/terkunci?')) return;
-      const res = await callBackend('resetAllStudentsLogin', [STATE.token], 'Mereset seluruh login siswa...');
-      if (res && res.success) {
-        showToast(res.message, 'success');
-        refreshTeacherData();
-        loadMonitoringData();
+      showLoading('Mereset seluruh login siswa...');
+      try {
+        const sb = getSupabaseClient();
+
+        // 1. Reset status IsLoggedIn seluruh siswa di tabel students
+        let upd = await sb.from('students').update({ IsLoggedIn: false }).neq('StudentID', '').select('StudentID');
+        if (upd.error || !upd.data || upd.data.length === 0) {
+          await sb.from('students').update({ isloggedin: false }).neq('StudentID', '');
+        }
+
+        // 2. Hapus semua sesi aktif dengan Role SISWA di tabel sessions
+        await sb.from('sessions').delete().eq('Role', 'SISWA');
+
+        // 3. Perbarui data lokal di memori
+        (STATE.master.students || []).forEach(s => { s.IsLoggedIn = false; });
+
+        showToast('Seluruh sesi login siswa berhasil direset!', 'success');
+        renderStudentsTable();
+        if (!document.getElementById('tabMonitoring').classList.contains('hidden')) {
+          await loadMonitoringData();
+        }
+      } catch (err) {
+        showToast('Gagal mereset seluruh login siswa: ' + err.message, 'error');
+      } finally {
+        hideLoading();
       }
     }
 
