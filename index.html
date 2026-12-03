@@ -5374,7 +5374,7 @@
     let _cheatCount = 0;
     let _cheatListenerActive = false;
 
-    document.addEventListener('visibilitychange', () => {
+    document.addEventListener('visibilitychange', async () => {
       if (document.hidden && _cheatListenerActive && STATE.examRunner && STATE.examRunner.participantId && !STATE.examRunner.isPreviewMode) {
         _cheatCount++;
         const ex = STATE.examRunner.exam || {};
@@ -5389,7 +5389,10 @@
           if (maxEl) maxEl.textContent = maxCheat > 0 ? ` / ${maxCheat}` : '';
         }
 
-        callBackend('reportExamCheatAttempt', [STATE.token, STATE.examRunner.participantId, 'Pindah Tab / Keluar Layar Browser'], null).catch(() => {});
+        try {
+          const sb = getSupabaseClient();
+          await sb.from('exam_participants').update({ CheatCount: _cheatCount }).eq('ParticipantID', STATE.examRunner.participantId);
+        } catch (e) {}
 
         if (maxCheat > 0 && _cheatCount >= maxCheat) {
           _cheatListenerActive = false;
