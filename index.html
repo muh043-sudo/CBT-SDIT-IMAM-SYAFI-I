@@ -5402,33 +5402,48 @@
       }
     });
 
-   async function handleResetStudentLogin(studentId, studentName) {
-      if (!confirm('Reset status login siswa "' + studentName + '" agar dapat masuk kembali di perangkatnya?')) return;
-      showLoading('Mereset sesi login siswa...');
+ async function handleResetStudentLogin(studentId, studentName) {
+      const pilihan = prompt(
+        'Pilih tindakan reset untuk "' + studentName + '":\n' +
+        'Ketik 1 = Reset Login Saja (Siswa bisa login & lanjut ujian)\n' +
+        'Ketik 2 = Reset Login + Ulang Ujian dari Awal (Hapus sesi ujian yang menggantung)',
+        '1'
+      );
+      if (!pilihan) return;
+
+      showLoading('Memproses reset siswa...');
       try {
         const sb = getSupabaseClient();
 
-        // 1. Ubah status IsLoggedIn di tabel students menjadi false (coba dua variasi penulisan kolom)
+        // 1. Buka kunci login siswa di tabel students
         let upd = await sb.from('students').update({ IsLoggedIn: false }).eq('StudentID', studentId).select('StudentID');
         if (upd.error || !upd.data || upd.data.length === 0) {
           await sb.from('students').update({ isloggedin: false }).eq('StudentID', studentId);
         }
 
-        // 2. Hapus sesi aktif milik siswa tersebut di tabel sessions (jika tabel sessions ada)
-        await sb.from('sessions').delete().eq('RefID', studentId);
-        await sb.from('sessions').delete().eq('UserID', studentId);
+        // 2. Jika memilih opsi 2, hapus sesi ujian yang sedang menggantung agar siswa bisa mulai ulang
+        if (pilihan.trim() === '2') {
+          const examId = document.getElementById('monitoringExamSelect') ? document.getElementById('monitoringExamSelect').value : '';
+          let delPart = sb.from('exam_participants').delete().eq('StudentID', studentId);
+          if (examId) delPart = delPart.eq('ExamID', examId);
+          await delPart;
+        }
 
-        // 3. Perbarui juga data lokal di memori agar tampilan langsung berubah
         const stLocal = (STATE.master.students || []).find(s => String(s.StudentID) === String(studentId));
         if (stLocal) stLocal.IsLoggedIn = false;
 
-        showToast('Login siswa "' + studentName + '" berhasil direset! Siswa dapat masuk kembali.', 'success');
+        showToast(
+          pilihan.trim() === '2'
+            ? 'Login & sesi ujian "' + studentName + '" berhasil direset! Siswa bisa mulai dari awal.'
+            : 'Login "' + studentName + '" berhasil dibuka! Siswa bisa langsung masuk kembali.',
+          'success'
+        );
         renderStudentsTable();
         if (!document.getElementById('tabMonitoring').classList.contains('hidden')) {
           await loadMonitoringData();
         }
       } catch (err) {
-        showToast('Gagal mereset login siswa: ' + err.message, 'error');
+        showToast('Gagal mereset siswa: ' + err.message, 'error');
       } finally {
         hideLoading();
       }
