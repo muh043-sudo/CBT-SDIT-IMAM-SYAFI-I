@@ -5429,10 +5429,73 @@
     async function loadMonitoringData() {
       const examId = document.getElementById('monitoringExamSelect') ? document.getElementById('monitoringExamSelect').value : '';
       const classId = document.getElementById('monitoringClassSelect') ? document.getElementById('monitoringClassSelect').value : '';
-      const res = await callBackend('getExamMonitoringData', [STATE.token, { ExamID: examId, ClassID: classId }], 'Memuat data monitoring...');
-      if (!res || !res.success) return;
-      STATE.monitoringRows = res.rows || [];
-      renderMonitoringFilteredRows();
+      
+      showLoading('Memuat data monitoring siswa...');
+      try {
+        const sb = getSupabaseClient();
+        
+        // Ambil data partisipan ujian dari tabel exam_participants
+        let partQuery = sb.from('exam_participants').select('*');
+        if (examId) partQuery = partQuery.eq('ExamID', examId);
+        const { data: partRows, error: partErr } = await partQuery;
+        if (partErr) throw new Error(partErr.message);
+
+        // Siapkan daftar siswa berdasarkan filter kelas atau peserta ujian
+        let targetStudents = [...(STATE.master.students || [])];
+        const selectedExam = examId ? STATE.master.exams.find(e => String(e.ExamID) === String(examId)) : null;
+
+        if (classId) {
+          targetStudents = targetStudents.filter(s => String(s.ClassID) === String(classId));
+        } else if (selectedExam && selectedExam.ClassIDs) {
+          const allowedCls = String(selectedExam.ClassIDs).split(',').map(c => c.trim());
+          targetStudents = targetStudents.filter(s => allowedCls.includes(String(s.ClassID)));
+        }
+
+        const builtRows = [];
+        targetStudents.forEach(st => {
+          const stParts = (partRows || []).filter(p => String(p.StudentID) === String(st.StudentID));
+          
+          if (stParts.length === 0) {
+            // Siswa belum menekan tombol mulai ujian (tetap ditampilkan!)
+            builtRows.push({
+              StudentID: st.StudentID,
+              NIS: st.NIS,
+              StudentName: st.FullName,
+              ClassName: st.ClassName,
+              ExamTitle: selectedExam ? selectedExam.ExamTitle : '-',
+              ExamStatus: 'BELUM_MULAI',
+              IsLoggedIn: st.IsLoggedIn,
+              CheatCount: 0
+            });
+          } else {
+            stParts.forEach(p => {
+              const exObj = STATE.master.exams.find(e => String(e.ExamID) === String(p.ExamID));
+              const rawStatus = String(p.Status || '').toUpperCase();
+              let normStatus = 'SEDANG_UJIAN';
+              if (rawStatus === 'SUBMITTED' || rawStatus === 'SELESAI' || rawStatus === 'FINISHED') {
+                normStatus = 'SELESAI';
+              }
+              builtRows.push({
+                StudentID: st.StudentID,
+                NIS: st.NIS,
+                StudentName: st.FullName,
+                ClassName: st.ClassName,
+                ExamTitle: exObj ? exObj.ExamTitle : (selectedExam ? selectedExam.ExamTitle : '-'),
+                ExamStatus: normStatus,
+                IsLoggedIn: st.IsLoggedIn,
+                CheatCount: p.CheatCount || p.cheat_count || 0
+              });
+            });
+          }
+        });
+
+        STATE.monitoringRows = builtRows;
+        renderMonitoringFilteredRows();
+      } catch (err) {
+        showToast('Gagal memuat monitoring: ' + err.message, 'error');
+      } finally {
+        hideLoading();
+      }
     }
 
     function renderMonitoringFilteredRows() {
