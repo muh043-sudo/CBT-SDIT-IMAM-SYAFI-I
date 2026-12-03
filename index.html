@@ -2349,25 +2349,49 @@
         const { data, error } = await sb.rpc('cbt_api', { p_action: funcName, p_args: cleanArgs });
         if (error) throw new Error(error.message);
 
-        // Sisipkan MinSubmitMinutes & MaxCheatCount dari konfigurasi lokal/tabel ke data ujian
-        if (data && data.success) {
-          if (funcName === 'getTeacherDashboardBundle' && Array.isArray(data.exams)) {
-            data.exams.forEach(ex => applyExamExtraConfigs(ex));
-          } else if (funcName === 'saveExam' && data.ExamID && cleanArgs[1]) {
-            setExamExtraConfigLocal(data.ExamID, {
-              MinSubmitMinutes: cleanArgs[1].MinSubmitMinutes,
-              MaxCheatCount: cleanArgs[1].MaxCheatCount
-            });
-            // Coba sinkronkan juga ke kolom DB jika kolom tersebut tersedia
-            try {
-              await sb.from('exams').update({
-                MinSubmitMinutes: parseInt(cleanArgs[1].MinSubmitMinutes, 10) || 0,
-                MaxCheatCount: parseInt(cleanArgs[1].MaxCheatCount, 10) || 0
-              }).eq('ExamID', data.ExamID);
-            } catch (e) {}
-          }
-        }
+       // Sinkronisasi penuh MinSubmitMinutes & MaxCheatCount dengan tabel exams di Supabase
+     if (data && data.success) {
+       if (funcName === 'getTeacherDashboardBundle' && Array.isArray(data.exams)) {
+         const { data: dbExams } = await sb.from('exams').select('*');
+         const dbExamMap = {};
+         (dbExams || []).forEach(r => { dbExamMap[String(r.ExamID)] = r; });
 
+         data.exams.forEach(ex => {
+           const row = dbExamMap[String(ex.ExamID)];
+           if (row) {
+             const dbMax = row.MaxCheatCount ?? row.maxcheatcount ?? row.max_cheat_count;
+             const dbMin = row.MinSubmitMinutes ?? row.minsubmitminutes ?? row.min_submit_minutes;
+             if (dbMax !== undefined && dbMax !== null) ex.MaxCheatCount = parseInt(dbMax, 10) || 0;
+             if (dbMin !== undefined && dbMin !== null) ex.MinSubmitMinutes = parseInt(dbMin, 10) || 0;
+           }
+           applyExamExtraConfigs(ex);
+         });
+       } else if (funcName === 'saveExam' && data.ExamID && cleanArgs[1]) {
+         const minVal = parseInt(cleanArgs[1].MinSubmitMinutes, 10) || 0;
+         const maxVal = parseInt(cleanArgs[1].MaxCheatCount, 10) || 0;
+         setExamExtraConfigLocal(data.ExamID, {
+           MinSubmitMinutes: minVal,
+           MaxCheatCount: maxVal
+         });
+
+         // Simpan ke Supabase dan cek apakah berhasil
+         let upd = await sb.from('exams').update({
+           MinSubmitMinutes: minVal,
+           MaxCheatCount: maxVal
+         }).eq('ExamID', data.ExamID).select('ExamID');
+
+         if (upd.error || !upd.data || upd.data.length === 0) {
+           upd = await sb.from('exams').update({
+             minsubmitminutes: minVal,
+             maxcheatcount: maxVal
+           }).eq('ExamID', data.ExamID).select('ExamID');
+         }
+
+         if (upd.error) {
+           showToast('Peringatan DB: Gagal menyimpan batas kecurangan ke server (' + upd.error.message + ')', 'warning');
+         }
+       }
+     }
         if (loadingMsg) hideLoading();
         return data;
       } catch (err) {
@@ -5718,24 +5742,24 @@
               CheatCount: 0,
               MaxCheatCount: parseInt(targetExam?.MaxCheatCount, 10) || (getExamExtraConfigMap()[examId]?.MaxCheatCount || 0)
             });
-          } else {
-            if (coveredStudentIds.has(stId)) return;
+         } else {
+         if (coveredStudentIds.has(stId)) return;
+         const backupMap = JSON.parse(localStorage.getItem('CBT_CHEAT_BACKUP_MAP') || '{}');
+         const fallbackCheat = parseInt(backupMap[stId] || 0, 10) || 0;
 
-            combinedRows.push({
-              ParticipantID: '',
-              StudentID: stId,
-              NIS: st.NIS || '-',
-              StudentName: st.FullName || '-',
-              ClassName: clsMap[stClassId] || st.ClassName || '-',
-              ExamTitle: isLogged ? 'Standby di Portal Siswa' : '-',
-              ExamStatus: 'Belum Mengerjakan',
-              IsLoggedIn: isLogged,
-              CheatCount: 0,
-              MaxCheatCount: 0
-            });
-          }
-        });
-
+         combinedRows.push({
+           ParticipantID: '',
+           StudentID: stId,
+           NIS: st.NIS || '-',
+           StudentName: st.FullName || '-',
+           ClassName: clsMap[stClassId] || st.ClassName || '-',
+           ExamTitle: isLogged ? 'Standby di Portal Siswa' : '-',
+           ExamStatus: 'Belum Mengerjakan',
+           IsLoggedIn: isLogged,
+           CheatCount: fallbackCheat,
+           MaxCheatCount: 0
+         });
+       }
         // Urutkan: pelanggaran terbanyak -> sedang mengerjakan -> login aktif -> kelas -> nama siswa
         combinedRows.sort((a, b) => {
           if (b.CheatCount !== a.CheatCount) return b.CheatCount - a.CheatCount;
