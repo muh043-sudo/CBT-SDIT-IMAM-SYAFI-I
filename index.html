@@ -719,6 +719,26 @@
       }
       body.printing-custom-area .card { border: none !important; padding: 0 !important; }
     }
+/* Anti-Copy & Anti-Seleksi pada Area Soal Ujian */
+    #examRunnerView,
+    #examRunnerView .question-stage,
+    #examRunnerView .option-choice-card,
+    #examRunnerView img {
+      -webkit-user-select: none !important;
+      -moz-user-select: none !important;
+      -ms-user-select: none !important;
+      user-select: none !important;
+      -webkit-touch-callout: none !important;
+    }
+
+    /* Tetap izinkan mengetik dan memilih teks di dalam kotak jawaban Essay */
+    #examRunnerView textarea,
+    #examRunnerView input[type="text"] {
+      -webkit-user-select: text !important;
+      -moz-user-select: text !important;
+      -ms-user-select: text !important;
+      user-select: text !important;
+    }
   </style>
 </head>
 <body>
@@ -4894,6 +4914,8 @@
 
       _cheatCount = 0;
       _cheatListenerActive = true;
+      _initialScreenHeight = window.innerHeight;
+      _initialScreenWidth = window.innerWidth
       const cheatBadge = document.getElementById('cheatWarningBadge');
       if (cheatBadge) cheatBadge.classList.add('hidden');
 
@@ -5373,6 +5395,32 @@
 /* ================= MONITORING, DETEKSI KECURANGAN & RESET LOGIN ================= */
     let _cheatCount = 0;
     let _cheatListenerActive = false;
+    let _initialScreenHeight = window.innerHeight;
+    let _initialScreenWidth = window.innerWidth;
+    let _lastCheatTimestamp = 0;
+
+    // Blokir klik kanan, copy, cut, dan drag gambar saat ujian berlangsung
+    document.addEventListener('contextmenu', (e) => {
+      if (_cheatListenerActive && STATE.examRunner && !STATE.examRunner.isPreviewMode) {
+        e.preventDefault();
+      }
+    });
+
+    document.addEventListener('copy', (e) => {
+      if (_cheatListenerActive && STATE.examRunner && !STATE.examRunner.isPreviewMode) {
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag !== 'TEXTAREA' && tag !== 'INPUT') {
+          e.preventDefault();
+          showToast('Menyalin (Copy) teks soal tidak diizinkan selama ujian!', 'warning');
+        }
+      }
+    });
+
+    document.addEventListener('dragstart', (e) => {
+      if (_cheatListenerActive && STATE.examRunner && !STATE.examRunner.isPreviewMode) {
+        e.preventDefault();
+      }
+    });
 
     async function handleThreeTimesCheatLockout() {
       _cheatListenerActive = false;
@@ -5420,37 +5468,84 @@
       const loginView = document.getElementById('loginView') || document.getElementById('authView');
       if (loginView) loginView.classList.remove('hidden');
 
-      alert('PELANGGARAN KEAMANAN (3x KELUAR TAB)!\n\nAnda telah keluar dari halaman ujian sebanyak 3 kali.\nSeluruh jawaban Anda telah di-RESET dan akun Anda DIKUNCI.\nSilakan lapor ke Pengawas/Admin untuk melakukan Reset Login.');
+      alert('PELANGGARAN KEAMANAN (3x PELANGGARAN)!\n\nAnda telah melakukan pelanggaran (keluar tab / tarik notifikasi / split screen) sebanyak 3 kali.\nSeluruh jawaban Anda telah di-RESET dan akun Anda DIKUNCI.\nSilakan lapor ke Pengawas/Admin untuk melakukan Reset Login.');
       window.location.reload();
     }
 
-    document.addEventListener('visibilitychange', async () => {
-      if (document.hidden && _cheatListenerActive && STATE.examRunner && STATE.examRunner.participantId && !STATE.examRunner.isPreviewMode) {
-        _cheatCount++;
-        const maxCheat = 3; // Batas mutlak maksimal 3x keluar tab
-
-        const badge = document.getElementById('cheatWarningBadge');
-        const cntEl = document.getElementById('cheatBadgeCount');
-        const maxEl = document.getElementById('cheatBadgeMax');
-        if (badge && cntEl) {
-          badge.classList.remove('hidden');
-          cntEl.textContent = _cheatCount;
-          if (maxEl) maxEl.textContent = ` / ${maxCheat}`;
-        }
-
-        try {
-          const sb = getSupabaseClient();
-          await sb.from('exam_participants').update({ CheatCount: _cheatCount }).eq('ParticipantID', STATE.examRunner.participantId);
-        } catch (e) {}
-
-        if (_cheatCount >= maxCheat) {
-          await handleThreeTimesCheatLockout();
-        } else {
-          const sisa = maxCheat - _cheatCount;
-          showToast(`PERINGATAN KEAMANAN (${_cheatCount}/3): Jangan keluar dari tab ujian! Sisa toleransi ${sisa}x lagi sebelum jawaban di-reset & akun dikunci.`, 'warning');
-        }
+    async function triggerCheatViolation(reasonText) {
+      if (!_cheatListenerActive || !STATE.examRunner || !STATE.examRunner.participantId || STATE.examRunner.isPreviewMode) {
+        return;
       }
-    });   
+
+      // Cooldown 2 detik agar 1 aksi (misal pindah tab yang memicu blur + visibilitychange sekaligus) tidak terhitung ganda
+      const now = Date.now();
+      if (now - _lastCheatTimestamp < 2000) return;
+      _lastCheatTimestamp = now;
+
+      _cheatCount++;
+      const maxCheat = 3;
+
+      const badge = document.getElementById('cheatWarningBadge');
+      const cntEl = document.getElementById('cheatBadgeCount');
+      const maxEl = document.getElementById('cheatBadgeMax');
+      if (badge && cntEl) {
+        badge.classList.remove('hidden');
+        cntEl.textContent = _cheatCount;
+        if (maxEl) maxEl.textContent = ` / ${maxCheat}`;
+      }
+
+      try {
+        const sb = getSupabaseClient();
+        await sb.from('exam_participants').update({ CheatCount: _cheatCount }).eq('ParticipantID', STATE.examRunner.participantId);
+      } catch (e) {}
+
+      if (_cheatCount >= maxCheat) {
+        await handleThreeTimesCheatLockout();
+      } else {
+        const sisa = maxCheat - _cheatCount;
+        showToast(`PERINGATAN KEAMANAN (${_cheatCount}/3): ${reasonText}! Sisa toleransi ${sisa}x lagi sebelum jawaban di-reset & akun dikunci.`, 'warning');
+      }
+    }
+
+    // 1. Deteksi Pindah Tab / Minimalkan Browser
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        triggerCheatViolation('Anda terdeteksi meninggalkan halaman/tab ujian');
+      }
+    });
+
+    // 2. Deteksi Hilang Fokus (Tarik bilah notifikasi HP, klik pop-up WA, atau beralih aplikasi)
+    window.addEventListener('blur', () => {
+      // Abaikan jika fokus berpindah ke elemen di dalam halaman sendiri
+      setTimeout(() => {
+        if (!document.hasFocus()) {
+          triggerCheatViolation('Layar ujian kehilangan fokus (notifikasi / aplikasi lain dibuka)');
+        }
+      }, 150);
+    });
+
+    // 3. Deteksi Perubahan Ukuran Layar (Split Screen / Floating Window di HP)
+    window.addEventListener('resize', () => {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+
+      // Pastikan ukuran awal tercatat valid jika baru masuk layar ujian
+      if (!_initialScreenHeight || _initialScreenHeight < 300) {
+        _initialScreenHeight = window.innerHeight;
+        _initialScreenWidth = window.innerWidth;
+        return;
+      }
+
+      const activeEl = document.activeElement;
+      const isTypingEssay = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
+
+      const heightRatio = window.innerHeight / _initialScreenHeight;
+      const widthRatio = window.innerWidth / _initialScreenWidth;
+
+      // Jika tinggi atau lebar menyusut lebih dari 25% dan bukan karena keyboard virtual saat mengisi esai
+      if (!isTypingEssay && (heightRatio < 0.75 || widthRatio < 0.75)) {
+        triggerCheatViolation('Terdeteksi mode Split Screen / Floating Window (layar menyusut)');
+      }
+    });
 
  async function handleResetStudentLogin(studentId, studentName) {
       const pilihan = prompt(
