@@ -5370,15 +5370,64 @@
       loadStudentDashboard();
     }
 
-    /* ================= MONITORING, DETEKSI KECURANGAN & RESET LOGIN ================= */
+/* ================= MONITORING, DETEKSI KECURANGAN & RESET LOGIN ================= */
     let _cheatCount = 0;
     let _cheatListenerActive = false;
+
+    async function handleThreeTimesCheatLockout() {
+      _cheatListenerActive = false;
+      if (STATE.examRunner && STATE.examRunner.timerInterval) {
+        clearInterval(STATE.examRunner.timerInterval);
+      }
+
+      const participantId = STATE.examRunner ? STATE.examRunner.participantId : null;
+      const studentId = (STATE.user && (STATE.user.StudentID || STATE.user.id)) || (STATE.examRunner && STATE.examRunner.studentId);
+
+      try {
+        const sb = getSupabaseClient();
+
+        // 1. Reset / hapus semua jawaban siswa yang sudah tersimpan
+        if (participantId) {
+          await sb.from('exam_answers').delete().eq('ParticipantID', participantId);
+          await sb.from('exam_participants').update({
+            Status: 'BELUM_MULAI',
+            AnswersJSON: null,
+            Answers: null,
+            Score: 0,
+            FinalGrade: 0,
+            CheatCount: 3
+          }).eq('ParticipantID', participantId);
+        }
+
+        // 2. Kunci akun siswa di tabel students agar wajib di-Reset Login oleh Admin
+        if (studentId) {
+          await sb.from('students').update({ IsLoggedIn: true }).eq('StudentID', studentId);
+        }
+      } catch (e) {}
+
+      // 3. Paksa keluar (logout) dari halaman ujian & bersihkan sesi lokal siswa
+      STATE.examRunner = null;
+      STATE.token = null;
+      STATE.user = null;
+      try {
+        localStorage.removeItem('cbt_session_token');
+        localStorage.removeItem('cbt_user_data');
+        sessionStorage.clear();
+      } catch (e) {}
+
+      document.getElementById('examRunnerView').classList.add('hidden');
+      document.getElementById('studentDashboardView').classList.add('hidden');
+      const loginView = document.getElementById('loginView') || document.getElementById('authView');
+      if (loginView) loginView.classList.remove('hidden');
+
+      alert('PELANGGARAN KEAMANAN (3x KELUAR TAB)!\n\nAnda telah keluar dari halaman ujian sebanyak 3 kali.\nSeluruh jawaban Anda telah di-RESET dan akun Anda DIKUNCI.\nSilakan lapor ke Pengawas/Admin untuk melakukan Reset Login.');
+      window.location.reload();
+    }
 
     document.addEventListener('visibilitychange', async () => {
       if (document.hidden && _cheatListenerActive && STATE.examRunner && STATE.examRunner.participantId && !STATE.examRunner.isPreviewMode) {
         _cheatCount++;
-        const ex = STATE.examRunner.exam || {};
-        const maxCheat = parseInt(ex.MaxCheatCount, 10) || 0;
+        const maxCheat = 3; // Batas mutlak maksimal 3x keluar tab
 
         const badge = document.getElementById('cheatWarningBadge');
         const cntEl = document.getElementById('cheatBadgeCount');
@@ -5386,7 +5435,7 @@
         if (badge && cntEl) {
           badge.classList.remove('hidden');
           cntEl.textContent = _cheatCount;
-          if (maxEl) maxEl.textContent = maxCheat > 0 ? ` / ${maxCheat}` : '';
+          if (maxEl) maxEl.textContent = ` / ${maxCheat}`;
         }
 
         try {
@@ -5394,16 +5443,14 @@
           await sb.from('exam_participants').update({ CheatCount: _cheatCount }).eq('ParticipantID', STATE.examRunner.participantId);
         } catch (e) {}
 
-        if (maxCheat > 0 && _cheatCount >= maxCheat) {
-          _cheatListenerActive = false;
-          showToast(`Batas maksimal kecurangan (${maxCheat}x pindah tab) telah tercapai! Ujian Anda dikumpulkan secara otomatis.`, 'error');
-          executeFinalExamSubmit();
+        if (_cheatCount >= maxCheat) {
+          await handleThreeTimesCheatLockout();
         } else {
-          const sisa = maxCheat > 0 ? ` (Sisa toleransi: ${maxCheat - _cheatCount}x lagi sebelum ujian ditutup otomatis)` : '';
-          showToast(`PERINGATAN KEAMANAN (${_cheatCount}x): Anda terdeteksi meninggalkan halaman ujian!${sisa}`, 'warning');
+          const sisa = maxCheat - _cheatCount;
+          showToast(`PERINGATAN KEAMANAN (${_cheatCount}/3): Jangan keluar dari tab ujian! Sisa toleransi ${sisa}x lagi sebelum jawaban di-reset & akun dikunci.`, 'warning');
         }
       }
-    });
+    });   
 
  async function handleResetStudentLogin(studentId, studentName) {
       const pilihan = prompt(
