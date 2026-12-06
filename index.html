@@ -719,7 +719,7 @@
       }
       body.printing-custom-area .card { border: none !important; padding: 0 !important; }
     }
-/* Anti-Copy & Anti-Seleksi pada Area Soal Ujian */
+/* Anti-Copy, Privacy Blur & Anti-Print pada Area Soal Ujian */
     #examRunnerView,
     #examRunnerView .question-stage,
     #examRunnerView .option-choice-card,
@@ -738,6 +738,20 @@
       -moz-user-select: text !important;
       -ms-user-select: text !important;
       user-select: text !important;
+    }
+
+    /* Buramkan layar ujian otomatis saat kehilangan fokus / PrintScreen */
+    body.cbt-privacy-blur #examRunnerView {
+      filter: blur(16px) !important;
+      pointer-events: none !important;
+      transition: filter 0.1s ease;
+    }
+
+    /* Sembunyikan soal jika siswa menekan Ctrl+P / Print */
+    @media print {
+      #examRunnerView {
+        display: none !important;
+      }
     }
   </style>
 </head>
@@ -4915,7 +4929,7 @@
       _cheatCount = 0;
       _cheatListenerActive = true;
       _initialScreenHeight = window.innerHeight;
-      _initialScreenWidth = window.innerWidth
+      _initialScreenWidth = window.innerWidth;
       const cheatBadge = document.getElementById('cheatWarningBadge');
       if (cheatBadge) cheatBadge.classList.add('hidden');
 
@@ -5398,43 +5412,92 @@
     let _initialScreenHeight = window.innerHeight;
     let _initialScreenWidth = window.innerWidth;
     let _lastCheatTimestamp = 0;
+    const _isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
-    // Blokir klik kanan, copy, cut, dan drag gambar saat ujian berlangsung
-    document.addEventListener('contextmenu', (e) => {
-      if (_cheatListenerActive && STATE.examRunner && !STATE.examRunner.isPreviewMode) {
-        e.preventDefault();
+    // Minta Fullscreen otomatis saat siswa berinteraksi di halaman ujian
+    function requestExamFullscreen() {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (!isFs) {
+        const el = document.documentElement;
+        if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+        else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
       }
+    }
+
+    document.addEventListener('click', () => {
+      if (_cheatListenerActive && STATE.examRunner && !STATE.examRunner.isPreviewMode) {
+        requestExamFullscreen();
+      }
+    }, { passive: true });
+
+    // 1. Blokir Klik Kanan, Copy, Cut, Paste & Drag Gambar
+    ['copy', 'cut', 'paste', 'contextmenu', 'dragstart', 'drop'].forEach(evt => {
+      document.addEventListener(evt, (e) => {
+        if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          if (evt === 'paste' || evt === 'drop') {
+            e.preventDefault();
+            showToast('Menempel (Paste) teks jawaban dilarang! Ketik jawaban Anda secara manual.', 'warning');
+          }
+          return;
+        }
+        e.preventDefault();
+        if (evt === 'copy' || evt === 'cut') {
+          showToast('Menyalin (Copy) teks soal tidak diizinkan selama ujian!', 'warning');
+        }
+      });
     });
 
-    document.addEventListener('copy', (e) => {
-      if (_cheatListenerActive && STATE.examRunner && !STATE.examRunner.isPreviewMode) {
-        const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
-        if (tag !== 'TEXTAREA' && tag !== 'INPUT') {
+    // 2. Blokir Injeksi Teks dari Clipboard Keyboard HP / Ekstensi AI (beforeinput)
+    document.addEventListener('beforeinput', (e) => {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const blockedTypes = ['insertFromPaste', 'insertFromDrop', 'insertFromYank', 'insertReplacementText'];
+        if (blockedTypes.includes(e.inputType) || (e.data && e.data.length > 6)) {
           e.preventDefault();
-          showToast('Menyalin (Copy) teks soal tidak diizinkan selama ujian!', 'warning');
+          showToast('Input massal / tempel clipboard keyboard tidak diizinkan!', 'warning');
         }
       }
     });
 
-    document.addEventListener('dragstart', (e) => {
-      if (_cheatListenerActive && STATE.examRunner && !STATE.examRunner.isPreviewMode) {
+    // 3. Blokir Shortcut Keyboard (F12, Ctrl+U, Ctrl+C/V/P/S) & Deteksi PrintScreen
+    document.addEventListener('keydown', (e) => {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      const key = e.key.toLowerCase();
+      const ctrl = e.ctrlKey || e.metaKey;
+      const isDevTools = e.key === 'F12' || (ctrl && e.shiftKey && ['i', 'j', 'c'].includes(key)) || (ctrl && key === 'u');
+      const isBlockedCombo = isDevTools || (ctrl && ['c', 'v', 'x', 'p', 's'].includes(key));
+
+      if (isBlockedCombo) {
         e.preventDefault();
+        showToast('Tombol pintasan (Shortcut) dinonaktifkan selama ujian!', 'warning');
+      }
+    });
+
+    document.addEventListener('keyup', (e) => {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      if (e.key === 'PrintScreen') {
+        document.body.classList.add('cbt-privacy-blur');
+        triggerCheatViolation('Terdeteksi menekan tombol Screenshot (PrintScreen)');
+        setTimeout(() => document.body.classList.remove('cbt-privacy-blur'), 2000);
       }
     });
 
     async function handleThreeTimesCheatLockout() {
       _cheatListenerActive = false;
+      document.body.classList.remove('cbt-privacy-blur');
       if (STATE.examRunner && STATE.examRunner.timerInterval) {
         clearInterval(STATE.examRunner.timerInterval);
       }
 
       const participantId = STATE.examRunner ? STATE.examRunner.participantId : null;
-      const studentId = (STATE.user && (STATE.user.StudentID || STATE.user.id)) || (STATE.examRunner && STATE.examRunner.studentId);
+      const studentId = (STATE.session && STATE.session.RefID) || (STATE.user && (STATE.user.StudentID || STATE.user.id));
 
       try {
         const sb = getSupabaseClient();
-
-        // 1. Reset / hapus semua jawaban siswa yang sudah tersimpan
         if (participantId) {
           await sb.from('exam_answers').delete().eq('ParticipantID', participantId);
           await sb.from('exam_participants').update({
@@ -5446,29 +5509,31 @@
             CheatCount: 3
           }).eq('ParticipantID', participantId);
         }
-
-        // 2. Kunci akun siswa di tabel students agar wajib di-Reset Login oleh Admin
         if (studentId) {
           await sb.from('students').update({ IsLoggedIn: true }).eq('StudentID', studentId);
         }
       } catch (e) {}
 
-      // 3. Paksa keluar (logout) dari halaman ujian & bersihkan sesi lokal siswa
       STATE.examRunner = null;
-      STATE.token = null;
-      STATE.user = null;
+      STATE.token = '';
+      STATE.session = null;
       try {
+        localStorage.removeItem('CBT_PRO_SESSION_TOKEN');
         localStorage.removeItem('cbt_session_token');
         localStorage.removeItem('cbt_user_data');
         sessionStorage.clear();
       } catch (e) {}
 
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+
       document.getElementById('examRunnerView').classList.add('hidden');
       document.getElementById('studentDashboardView').classList.add('hidden');
-      const loginView = document.getElementById('loginView') || document.getElementById('authView');
+      const loginView = document.getElementById('loginView');
       if (loginView) loginView.classList.remove('hidden');
 
-      alert('PELANGGARAN KEAMANAN (3x PELANGGARAN)!\n\nAnda telah melakukan pelanggaran (keluar tab / tarik notifikasi / split screen) sebanyak 3 kali.\nSeluruh jawaban Anda telah di-RESET dan akun Anda DIKUNCI.\nSilakan lapor ke Pengawas/Admin untuk melakukan Reset Login.');
+      alert('PELANGGARAN KEAMANAN (3x PELANGGARAN)!\n\nAnda telah melanggar aturan keamanan ujian sebanyak 3 kali.\nSeluruh jawaban Anda telah di-RESET dan akun Anda DIKUNCI.\nSilakan lapor ke Pengawas/Admin untuk melakukan Reset Login.');
       window.location.reload();
     }
 
@@ -5477,7 +5542,6 @@
         return;
       }
 
-      // Cooldown 2 detik agar 1 aksi (misal pindah tab yang memicu blur + visibilitychange sekaligus) tidak terhitung ganda
       const now = Date.now();
       if (now - _lastCheatTimestamp < 2000) return;
       _lastCheatTimestamp = now;
@@ -5507,16 +5571,32 @@
       }
     }
 
-    // 1. Deteksi Pindah Tab / Minimalkan Browser
+    // 4. Deteksi Keluar dari Mode Layar Penuh (Fullscreen)
+    function onFullscreenExitCheck() {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (!isFs) {
+        triggerCheatViolation('Anda keluar dari mode Layar Penuh (Fullscreen)');
+      }
+    }
+    document.addEventListener('fullscreenchange', onFullscreenExitCheck);
+    document.addEventListener('webkitfullscreenchange', onFullscreenExitCheck);
+
+    // 5. Deteksi Pindah Tab & Privacy Blur
     document.addEventListener('visibilitychange', () => {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
       if (document.hidden) {
+        document.body.classList.add('cbt-privacy-blur');
         triggerCheatViolation('Anda terdeteksi meninggalkan halaman/tab ujian');
+      } else {
+        document.body.classList.remove('cbt-privacy-blur');
       }
     });
 
-    // 2. Deteksi Hilang Fokus (Tarik bilah notifikasi HP, klik pop-up WA, atau beralih aplikasi)
+    // 6. Deteksi Hilang Fokus (Tarik Notifikasi HP / Pop-up WA / Aplikasi Lain)
     window.addEventListener('blur', () => {
-      // Abaikan jika fokus berpindah ke elemen di dalam halaman sendiri
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      document.body.classList.add('cbt-privacy-blur');
       setTimeout(() => {
         if (!document.hasFocus()) {
           triggerCheatViolation('Layar ujian kehilangan fokus (notifikasi / aplikasi lain dibuka)');
@@ -5524,30 +5604,51 @@
       }, 150);
     });
 
-    // 3. Deteksi Perubahan Ukuran Layar (Split Screen / Floating Window di HP)
+    window.addEventListener('focus', () => {
+      document.body.classList.remove('cbt-privacy-blur');
+    });
+
+    // 7. Deteksi Split-Screen & Floating Window (dengan toleransi rotasi HP)
     window.addEventListener('resize', () => {
       if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
 
-      // Pastikan ukuran awal tercatat valid jika baru masuk layar ujian
       if (!_initialScreenHeight || _initialScreenHeight < 300) {
-        _initialScreenHeight = window.innerHeight;
-        _initialScreenWidth = window.innerWidth;
+        _initialScreenHeight = h;
+        _initialScreenWidth = w;
+        return;
+      }
+
+      // Abaikan jika HP hanya diputar (rotasi portrait <-> landscape)
+      if (_isMobileDevice && Math.abs(w - _initialScreenHeight) < 120 && Math.abs(h - _initialScreenWidth) < 120) {
+        _initialScreenWidth = w;
+        _initialScreenHeight = h;
         return;
       }
 
       const activeEl = document.activeElement;
       const isTypingEssay = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
+      const heightRatio = h / _initialScreenHeight;
+      const widthRatio = w / _initialScreenWidth;
 
-      const heightRatio = window.innerHeight / _initialScreenHeight;
-      const widthRatio = window.innerWidth / _initialScreenWidth;
-
-      // Jika tinggi atau lebar menyusut lebih dari 25% dan bukan karena keyboard virtual saat mengisi esai
-      if (!isTypingEssay && (heightRatio < 0.75 || widthRatio < 0.75)) {
+      if (widthRatio < 0.80 || (!isTypingEssay && heightRatio < 0.75)) {
         triggerCheatViolation('Terdeteksi mode Split Screen / Floating Window (layar menyusut)');
       }
     });
 
- async function handleResetStudentLogin(studentId, studentName) {
+    // 8. Deteksi Multi-Monitor & DevTools Terbuka (Desktop)
+    setInterval(() => {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode || _isMobileDevice) return;
+      if (window.screen && window.screen.isExtended) {
+        triggerCheatViolation('Terdeteksi layar tambahan (Multi-Monitor) aktif');
+      }
+      if ((window.outerWidth - window.innerWidth > 180) || (window.outerHeight - window.innerHeight > 180)) {
+        triggerCheatViolation('Terdeteksi panel Inspect Element / DevTools terbuka');
+      }
+    }, 3000);
+
+    async function handleResetStudentLogin(studentId, studentName) {
       const pilihan = prompt(
         'Pilih tindakan reset untuk "' + studentName + '":\n' +
         'Ketik 1 = Reset Login Saja (Siswa bisa login & lanjut ujian)\n' +
@@ -5600,16 +5701,11 @@
       try {
         const sb = getSupabaseClient();
 
-        // 1. Reset status IsLoggedIn seluruh siswa di tabel students
         let upd = await sb.from('students').update({ IsLoggedIn: false }).neq('StudentID', '').select('StudentID');
         if (upd.error || !upd.data || upd.data.length === 0) {
           await sb.from('students').update({ isloggedin: false }).neq('StudentID', '');
         }
 
-        // 2. Hapus semua sesi aktif dengan Role SISWA di tabel sessions
-        await sb.from('sessions').delete().eq('Role', 'SISWA');
-
-        // 3. Perbarui data lokal di memori
         (STATE.master.students || []).forEach(s => { s.IsLoggedIn = false; });
 
         showToast('Seluruh sesi login siswa berhasil direset!', 'success');
