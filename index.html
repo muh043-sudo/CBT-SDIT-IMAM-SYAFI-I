@@ -4892,6 +4892,13 @@
     }
 
     async function launchExamSession(examId, examToken) {
+      // Paksa masuk Fullscreen seketika saat tombol diklik (sebelum proses async Supabase)
+      try {
+     const docEl = document.documentElement;
+     if (docEl.requestFullscreen) docEl.requestFullscreen().catch(() => {});
+     else if (docEl.webkitRequestFullscreen) docEl.webkitRequestFullscreen();
+   } catch (e) {}
+
       const res = await callBackend('startOrResumeExam', [STATE.token, examId, examToken], 'Menyiapkan lembar soal ujian terenkripsi...');
       if (!res.success) {
         if (res.autoSubmitted) {
@@ -5571,7 +5578,7 @@
       }
     }
 
-    // 4. Deteksi Keluar dari Mode Layar Penuh (Fullscreen)
+    // 4. Deteksi & Paksa Kembali ke Mode Layar Penuh (Fullscreen Lock)
     function onFullscreenExitCheck() {
       if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
       const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
@@ -5582,15 +5589,17 @@
     document.addEventListener('fullscreenchange', onFullscreenExitCheck);
     document.addEventListener('webkitfullscreenchange', onFullscreenExitCheck);
 
-    // 5. Deteksi Pindah Tab & Privacy Blur
-    document.addEventListener('visibilitychange', () => {
-      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
-      if (document.hidden) {
-        document.body.classList.add('cbt-privacy-blur');
-        triggerCheatViolation('Anda terdeteksi meninggalkan halaman/tab ujian');
-      } else {
-        document.body.classList.remove('cbt-privacy-blur');
-      }
+    // Setiap sentuhan/klik di HP saat ujian berjalan akan mengunci ulang Fullscreen jika sempat lepas
+    ['touchstart', 'touchend', 'mousedown'].forEach(ev => {
+      document.addEventListener(ev, () => {
+        if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+        const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        if (!isFs) {
+          const el = document.documentElement;
+          if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+          else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+        }
+      }, { passive: true });
     });
 
     // 6. Deteksi Hilang Fokus (Tarik Notifikasi HP / Pop-up WA / Aplikasi Lain)
@@ -5652,7 +5661,7 @@
       const pilihan = prompt(
         'Pilih tindakan reset untuk "' + studentName + '":\n' +
         'Ketik 1 = Reset Login Saja (Siswa bisa login & lanjut ujian)\n' +
-        'Ketik 2 = Reset Login + Ulang Ujian dari Awal (Hapus sesi ujian yang menggantung)',
+        'Ketik 2 = Reset Login + Ulang Ujian dari Awal (Hapus sesi & pelanggaran)',
         '1'
       );
       if (!pilihan) return;
@@ -5661,18 +5670,25 @@
       try {
         const sb = getSupabaseClient();
 
-        // 1. Buka kunci login siswa di tabel students
-        let upd = await sb.from('students').update({ IsLoggedIn: false }).eq('StudentID', studentId).select('StudentID');
-        if (upd.error || !upd.data || upd.data.length === 0) {
-          await sb.from('students').update({ isloggedin: false }).eq('StudentID', studentId);
+        // 1. Coba update tabel students (baik kolom IsLoggedIn maupun isloggedin)
+        const res1 = await sb.from('students').update({ IsLoggedIn: false }).eq('StudentID', studentId).select('StudentID');
+        if (res1.error || !res1.data || res1.data.length === 0) {
+          const res2 = await sb.from('students').update({ isloggedin: false }).eq('StudentID', studentId).select('StudentID');
+          if (res2.error) {
+            throw new Error('Diblokir RLS Supabase: ' + res2.error.message);
+          }
         }
 
-        // 2. Jika memilih opsi 2, hapus sesi ujian yang sedang menggantung agar siswa bisa mulai ulang
+        // 2. Reset CheatCount pada exam_participants agar tidak langsung terkunci lagi saat masuk
+        const examId = document.getElementById('monitoringExamSelect') ? document.getElementById('monitoringExamSelect').value : '';
         if (pilihan.trim() === '2') {
-          const examId = document.getElementById('monitoringExamSelect') ? document.getElementById('monitoringExamSelect').value : '';
           let delPart = sb.from('exam_participants').delete().eq('StudentID', studentId);
           if (examId) delPart = delPart.eq('ExamID', examId);
           await delPart;
+        } else {
+          let updPart = sb.from('exam_participants').update({ CheatCount: 0 }).eq('StudentID', studentId);
+          if (examId) updPart = updPart.eq('ExamID', examId);
+          await updPart;
         }
 
         const stLocal = (STATE.master.students || []).find(s => String(s.StudentID) === String(studentId));
@@ -5680,8 +5696,8 @@
 
         showToast(
           pilihan.trim() === '2'
-            ? 'Login & sesi ujian "' + studentName + '" berhasil direset! Siswa bisa mulai dari awal.'
-            : 'Login "' + studentName + '" berhasil dibuka! Siswa bisa langsung masuk kembali.',
+            ? 'Login & sesi ujian "' + studentName + '" berhasil direset total!'
+            : 'Login "' + studentName + '" berhasil dibuka! Siswa silakan refresh halaman lalu login.',
           'success'
         );
         renderStudentsTable();
@@ -5689,6 +5705,7 @@
           await loadMonitoringData();
         }
       } catch (err) {
+        alert('GAGAL RESET LOGIN DI DATABASE:\n' + err.message + '\n\nPastikan kebijakan RLS tabel "students" di Supabase mengizinkan UPDATE.');
         showToast('Gagal mereset siswa: ' + err.message, 'error');
       } finally {
         hideLoading();
@@ -5701,9 +5718,10 @@
       try {
         const sb = getSupabaseClient();
 
-        let upd = await sb.from('students').update({ IsLoggedIn: false }).neq('StudentID', '').select('StudentID');
-        if (upd.error || !upd.data || upd.data.length === 0) {
-          await sb.from('students').update({ isloggedin: false }).neq('StudentID', '');
+        const res1 = await sb.from('students').update({ IsLoggedIn: false }).neq('StudentID', '0').select('StudentID');
+        if (res1.error || !res1.data || res1.data.length === 0) {
+          const res2 = await sb.from('students').update({ isloggedin: false }).neq('StudentID', '0').select('StudentID');
+          if (res2.error) throw new Error('Diblokir RLS Supabase: ' + res2.error.message);
         }
 
         (STATE.master.students || []).forEach(s => { s.IsLoggedIn = false; });
@@ -5714,6 +5732,7 @@
           await loadMonitoringData();
         }
       } catch (err) {
+        alert('GAGAL RESET SEMUA LOGIN:\n' + err.message);
         showToast('Gagal mereset seluruh login siswa: ' + err.message, 'error');
       } finally {
         hideLoading();
