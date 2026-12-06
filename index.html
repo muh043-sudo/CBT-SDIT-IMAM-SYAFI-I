@@ -5657,7 +5657,7 @@
       }
     }, 3000);
 
-    async function handleResetStudentLogin(studentId, studentName) {
+   async function handleResetStudentLogin(studentId, studentName) {
       const pilihan = prompt(
         'Pilih tindakan reset untuk "' + studentName + '":\n' +
         'Ketik 1 = Reset Login Saja (Siswa bisa login & lanjut ujian)\n' +
@@ -5670,16 +5670,26 @@
       try {
         const sb = getSupabaseClient();
 
-        // 1. Coba update tabel students (baik kolom IsLoggedIn maupun isloggedin)
-        const res1 = await sb.from('students').update({ IsLoggedIn: false }).eq('StudentID', studentId).select('StudentID');
-        if (res1.error || !res1.data || res1.data.length === 0) {
-          const res2 = await sb.from('students').update({ isloggedin: false }).eq('StudentID', studentId).select('StudentID');
-          if (res2.error) {
-            throw new Error('Diblokir RLS Supabase: ' + res2.error.message);
-          }
+        // 1. Cari UserID milik siswa di tabel users berdasarkan RefID = studentId
+        const { data: userRows } = await sb
+          .from('users')
+          .select('UserID')
+          .eq('RefID', studentId)
+          .eq('Role', 'SISWA');
+
+        // 2. Hapus sesi aktif di tabel user_sessions (penyebab utama akun terkunci)
+        if (userRows && userRows.length > 0) {
+          const userIds = userRows.map(u => u.UserID);
+          await sb.from('user_sessions').delete().in('UserID', userIds);
         }
 
-        // 2. Reset CheatCount pada exam_participants agar tidak langsung terkunci lagi saat masuk
+        // 3. Set IsLoggedIn = false di tabel students
+        const res1 = await sb.from('students').update({ IsLoggedIn: false }).eq('StudentID', studentId).select('StudentID');
+        if (res1.error || !res1.data || res1.data.length === 0) {
+          await sb.from('students').update({ isloggedin: false }).eq('StudentID', studentId);
+        }
+
+        // 4. Reset CheatCount atau hapus sesi ujian jika memilih opsi 2
         const examId = document.getElementById('monitoringExamSelect') ? document.getElementById('monitoringExamSelect').value : '';
         if (pilihan.trim() === '2') {
           let delPart = sb.from('exam_participants').delete().eq('StudentID', studentId);
@@ -5697,7 +5707,7 @@
         showToast(
           pilihan.trim() === '2'
             ? 'Login & sesi ujian "' + studentName + '" berhasil direset total!'
-            : 'Login "' + studentName + '" berhasil dibuka! Siswa silakan refresh halaman lalu login.',
+            : 'Login "' + studentName + '" berhasil dibuka! Siswa bisa langsung masuk kembali.',
           'success'
         );
         renderStudentsTable();
@@ -5705,7 +5715,6 @@
           await loadMonitoringData();
         }
       } catch (err) {
-        alert('GAGAL RESET LOGIN DI DATABASE:\n' + err.message + '\n\nPastikan kebijakan RLS tabel "students" di Supabase mengizinkan UPDATE.');
         showToast('Gagal mereset siswa: ' + err.message, 'error');
       } finally {
         hideLoading();
@@ -5718,10 +5727,22 @@
       try {
         const sb = getSupabaseClient();
 
+        // 1. Ambil semua UserID dengan Role SISWA dari tabel users
+        const { data: userRows } = await sb
+          .from('users')
+          .select('UserID')
+          .eq('Role', 'SISWA');
+
+        // 2. Hapus semua sesi aktif siswa di tabel user_sessions
+        if (userRows && userRows.length > 0) {
+          const userIds = userRows.map(u => u.UserID);
+          await sb.from('user_sessions').delete().in('UserID', userIds);
+        }
+
+        // 3. Set IsLoggedIn = false di tabel students
         const res1 = await sb.from('students').update({ IsLoggedIn: false }).neq('StudentID', '0').select('StudentID');
         if (res1.error || !res1.data || res1.data.length === 0) {
-          const res2 = await sb.from('students').update({ isloggedin: false }).neq('StudentID', '0').select('StudentID');
-          if (res2.error) throw new Error('Diblokir RLS Supabase: ' + res2.error.message);
+          await sb.from('students').update({ isloggedin: false }).neq('StudentID', '0');
         }
 
         (STATE.master.students || []).forEach(s => { s.IsLoggedIn = false; });
@@ -5732,7 +5753,6 @@
           await loadMonitoringData();
         }
       } catch (err) {
-        alert('GAGAL RESET SEMUA LOGIN:\n' + err.message);
         showToast('Gagal mereset seluruh login siswa: ' + err.message, 'error');
       } finally {
         hideLoading();
