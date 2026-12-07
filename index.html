@@ -4482,21 +4482,73 @@
       document.getElementById('reportExamSelect').value = examId;
       document.getElementById('analysisExamSelect').value = examId;
 
-      showLoading('Memuat laporan hasil ujian & analisis...');
+      showLoading('Memuat laporan hasil ujian...');
       try {
         const sb = getSupabaseClient();
         const examObj = STATE.master.exams.find(e => String(e.ExamID) === String(examId)) || { ExamID: examId, ExamTitle: 'Ujian', SubjectName: '-', KKM: 75 };
 
-        // 1. Ambil langsung data hasil siswa dari tabel results agar tidak pernah tersembunyi
-        const { data: resRows, error: resErr } = await sb
-          .from('results')
-          .select('*')
-          .eq('ExamID', examId)
-          .order('FinalGrade', { ascending: false });
+        // 1. Ambil semua baris results tanpa filter .eq() yang sensitif huruf besar/kecil
+        const { data: resRows, error: resErr } = await sb.from('results').select('*');
+        if (resErr) console.warn('Info query results:', resErr.message);
 
-        if (resErr) throw new Error(resErr.message);
+        const filteredResults = (resRows || []).filter(r =>
+          String(r.ExamID || r.examid || '').trim() === String(examId).trim()
+        );
 
-        const participants = resRows || [];
+        // 2. Ambil juga dari exam_participants untuk siswa yang statusnya sudah selesai
+        const { data: partRows } = await sb.from('exam_participants').select('*');
+        const finishedParts = (partRows || []).filter(p =>
+          String(p.ExamID || p.examid || '').trim() === String(examId).trim() &&
+          ['SUBMITTED', 'SELESAI', 'FINISHED'].includes(String(p.Status || p.status || '').toUpperCase().trim())
+        );
+
+        // 3. Gabungkan keduanya agar tidak ada siswa selesai yang terlewat
+        const mergedMap = {};
+        filteredResults.forEach(r => {
+          const pid = String(r.ParticipantID || r.participantid);
+          mergedMap[pid] = {
+            ...r,
+            ParticipantID: pid,
+            NIS: r.NIS || r.nis || '-',
+            StudentName: r.StudentName || r.studentname || 'Siswa',
+            ClassName: r.ClassName || r.classname || '-',
+            CorrectCount: r.CorrectCount ?? r.correctcount ?? 0,
+            WrongCount: r.WrongCount ?? r.wrongcount ?? 0,
+            UnansweredCount: r.UnansweredCount ?? r.unansweredcount ?? 0,
+            TotalScoreObtained: r.TotalScoreObtained ?? r.totalscoreobtained ?? 0,
+            TotalMaxScore: r.TotalMaxScore ?? r.totalmaxscore ?? 0,
+            FinalGrade: r.FinalGrade ?? r.finalgrade ?? 0,
+            IsPassed: r.IsPassed || r.ispassed || 'BELUM TUNTAS'
+          };
+        });
+
+        finishedParts.forEach(p => {
+          const pid = String(p.ParticipantID || p.participantid);
+          if (!mergedMap[pid]) {
+            const stId = String(p.StudentID || p.studentid || '');
+            const st = (STATE.master.students || []).find(s => String(s.StudentID) === stId) || {};
+            const grade = parseFloat(p.FinalGrade ?? p.finalgrade ?? 0) || 0;
+            const kkm = parseFloat(examObj.KKM) || 75;
+            mergedMap[pid] = {
+              ParticipantID: pid,
+              ExamID: examId,
+              StudentID: stId,
+              NIS: st.NIS || '-',
+              StudentName: st.FullName || 'Siswa',
+              ClassName: st.ClassName || '-',
+              CorrectCount: 0,
+              WrongCount: 0,
+              UnansweredCount: 0,
+              TotalScoreObtained: p.Score ?? p.score ?? 0,
+              TotalMaxScore: examObj.QuestionCount || 0,
+              FinalGrade: grade,
+              IsPassed: grade >= kkm ? 'TUNTAS' : 'BELUM TUNTAS',
+              SubmitTime: p.EndTime || p.SubmitTime || '-'
+            };
+          }
+        });
+
+        const participants = Object.values(mergedMap).sort((a, b) => (parseFloat(b.FinalGrade) || 0) - (parseFloat(a.FinalGrade) || 0));
         const totalP = participants.length;
         const grades = participants.map(r => parseFloat(r.FinalGrade) || 0);
         const avgGrade = totalP > 0 ? Math.round((grades.reduce((a, b) => a + b, 0) / totalP) * 100) / 100 : 0;
@@ -4525,434 +4577,22 @@
         STATE.currentReportData = reportPayload;
         renderExamResultsReportView(reportPayload);
 
-        // 2. Hitung analisis butir soal di latar belakang (jika mode ANALYSIS atau data mencukupi)
-        try {
-          const anlRes = await callBackend('calculateExamItemAnalysis', [STATE.token, examId], null);
-          if (anlRes && anlRes.success) {
-            STATE.currentAnalysisData = anlRes;
-            renderItemAnalysisView(anlRes);
-          } else if (mode === 'ANALYSIS') {
-            showToast((anlRes && anlRes.message) || 'Belum ada data analisis butir soal.', 'warning');
+        // Hanya hitung analisis butir soal jika membuka menu Analisis Butir Soal
+        if (mode === 'ANALYSIS') {
+          try {
+            const anlRes = await callBackend('calculateExamItemAnalysis', [STATE.token, examId], null);
+            if (anlRes && anlRes.success) {
+              STATE.currentAnalysisData = anlRes;
+              renderItemAnalysisView(anlRes);
+            } else {
+              showToast((anlRes && anlRes.message) || 'Belum ada data analisis butir soal.', 'warning');
+            }
+          } catch (anlErr) {
+            showToast('Analisis butir soal belum tersedia: ' + anlErr.message, 'warning');
           }
-        } catch (anlErr) {
-          if (mode === 'ANALYSIS') showToast('Analisis butir soal belum tersedia: ' + anlErr.message, 'warning');
         }
       } catch (err) {
         showToast('Gagal memuat laporan hasil ujian: ' + err.message, 'error');
-      } finally {
-        hideLoading();
-      }
-    }
-
-    function renderExamResultsReportView(data) {
-      document.getElementById('reportContentContainer').classList.remove('hidden');
-      const st = data.summaryStats;
-      const ex = data.exam;
-
-      document.getElementById('printLogoResults').src = STATE.settings.SCHOOL_LOGO || '';
-      document.getElementById('printSchoolNameResults').textContent = STATE.settings.SCHOOL_NAME || '';
-      document.getElementById('printSchoolAddressResults').textContent = STATE.settings.SCHOOL_ADDRESS || '';
-      document.getElementById('printExamTitleResults').textContent =
-        `LAPORAN HASIL UJIAN: ${ex.ExamTitle} | MATA PELAJARAN: ${ex.SubjectName} | KKM: ${ex.KKM || 75}`;
-
-      document.getElementById('repTotalParticipants').textContent = st.totalParticipants;
-      document.getElementById('repAvgGrade').textContent = st.averageGrade;
-      document.getElementById('repMaxMinGrade').textContent = `${st.highestGrade} / ${st.lowestGrade}`;
-      document.getElementById('repPassRate').textContent = `${st.passPercentage}%`;
-      document.getElementById('repPassDetailText').textContent = `Tuntas: ${st.passedCount} | Belum: ${st.failedCount}`;
-
-      const tbody = document.getElementById('resultsReportTableBody');
-      const list = data.participantResults || [];
-      if (list.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="11" style="text-align:center; padding:24px;">Belum ada siswa yang mengumpulkan ujian pada jadwal ini.</td></tr>';
-        return;
-      }
-
-      tbody.innerHTML = list.map((r, idx) => {
-        const isTuntas = (parseFloat(r.FinalGrade) || 0) >= (parseFloat(ex.KKM) || 75) || String(r.IsPassed).toUpperCase() === 'TUNTAS';
-        return `
-          <tr>
-            <td><strong>#${idx + 1}</strong></td>
-            <td>${escapeHtml(r.NIS)}</td>
-            <td><strong>${escapeHtml(r.StudentName)}</strong></td>
-            <td>${escapeHtml(r.ClassName)}</td>
-            <td style="color:var(--success); font-weight:700;">${r.CorrectCount || 0}</td>
-            <td style="color:var(--danger); font-weight:700;">${r.WrongCount || 0}</td>
-            <td>${r.UnansweredCount || 0}</td>
-            <td>${r.TotalScoreObtained || 0} / ${r.TotalMaxScore || 0}</td>
-            <td><span class="badge badge-blue" style="font-size:13.5px;">${r.FinalGrade || 0}</span></td>
-            <td>
-              <span class="badge ${isTuntas ? 'badge-green' : 'badge-red'}">${isTuntas ? 'TUNTAS' : 'BELUM TUNTAS'}</span>
-            </td>
-            <td class="no-print">
-              <button class="btn btn-primary btn-sm" onclick="openParticipantDetailModal('${r.ParticipantID}')">
-                <i class="fa-solid fa-pen-to-square"></i> Detail & Koreksi Essay
-              </button>
-            </td>
-          </tr>
-        `;
-      }).join('');
-    }
-
-    function renderItemAnalysisView(data) {
-      document.getElementById('subjectAnalysisContainer').classList.add('hidden');
-      document.getElementById('itemAnalysisContentContainer').classList.remove('hidden');
-
-      const st = data.summaryStats;
-      document.getElementById('anlRetainedCount').textContent = st.retainedCount;
-      document.getElementById('anlRevisedCount').textContent = st.revisedCount;
-      document.getElementById('anlDiscardedCount').textContent = st.discardedCount;
-      document.getElementById('anlGroupSize').textContent = st.upperLowerGroupSize + ' Siswa';
-
-      const dist = st.gradeDistribution || {};
-      const distBarsHtml = Object.keys(dist).map(range => {
-        const cnt = dist[range];
-        const pct = st.totalParticipants > 0 ? Math.round((cnt / st.totalParticipants) * 100) : 0;
-        return `
-          <div style="margin-bottom:10px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:600; margin-bottom:3px;">
-              <span>Rentang Nilai ${range}</span>
-              <span>${cnt} Siswa (${pct}%)</span>
-            </div>
-            <div style="height:10px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
-              <div style="width:${pct}%; height:100%; background:var(--primary);"></div>
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      const items = data.items || [];
-      const easyCnt = items.filter(i => i.DifficultyCategory === 'Mudah').length;
-      const medCnt = items.filter(i => i.DifficultyCategory === 'Sedang').length;
-      const hardCnt = items.filter(i => i.DifficultyCategory === 'Sukar').length;
-
-      document.getElementById('analysisChartArea').innerHTML = `
-        <div style="background:#f8fafc; padding:16px; border-radius:10px; border:1px solid var(--border);">
-          <h4 style="margin-bottom:12px; font-size:14px;">Distribusi Nilai Peserta</h4>
-          ${distBarsHtml}
-        </div>
-        <div style="background:#f8fafc; padding:16px; border-radius:10px; border:1px solid var(--border);">
-          <h4 style="margin-bottom:12px; font-size:14px;">Proporsi Tingkat Kesukaran Butir Soal</h4>
-          <div style="display:flex; flex-direction:column; gap:12px; margin-top:16px;">
-            <div><span class="badge badge-green">Mudah (P &gt; 0.70)</span> : <strong>${easyCnt} Butir Soal</strong></div>
-            <div><span class="badge badge-blue">Sedang (0.30 &le; P &le; 0.70)</span> : <strong>${medCnt} Butir Soal</strong></div>
-            <div><span class="badge badge-red">Sukar (P &lt; 0.30)</span> : <strong>${hardCnt} Butir Soal</strong></div>
-          </div>
-        </div>
-      `;
-
-      const tbody = document.getElementById('itemAnalysisTableBody');
-      tbody.innerHTML = items.map(item => {
-        const keyStr = typeof item.AnswerKey === 'object' ? JSON.stringify(item.AnswerKey) : String(item.AnswerKey);
-
-        let distHtml = '-';
-        if (item.QuestionType === 'PG' || item.QuestionType === 'PGK') {
-          const dMap = item.OptionDistribution || {};
-          distHtml = Object.keys(dMap).map(lbl => {
-            const info = dMap[lbl];
-            return `<div style="font-size:11.5px;"><b>${escapeHtml(lbl)}${info.isKey ? '*' : ''}:</b> ${info.count} (${info.percentage}%)</div>`;
-          }).join('');
-          if (item.QuestionType === 'PG' && item.InactiveDistractors && item.InactiveDistractors !== '-') {
-            distHtml += `<div style="color:var(--danger); font-size:11px; margin-top:4px; font-weight:700;">Pengecoh Mati: ${escapeHtml(item.InactiveDistractors)}</div>`;
-          }
-        }
-
-        let recBadge = 'badge-green';
-        if (item.Recommendation === 'Direvisi') recBadge = 'badge-yellow';
-        if (item.Recommendation === 'Dibuang') recBadge = 'badge-red';
-
-        return `
-          <tr>
-            <td><strong>#${item.QuestionNumber}</strong></td>
-            <td><span class="badge badge-blue">${escapeHtml(item.QuestionType)}</span></td>
-            <td style="max-width:250px;">
-              <div style="font-size:12.5px;">${escapeHtml(item.QuestionText.substring(0, 110))}</div>
-              <div style="font-size:11px; color:var(--primary-dark); font-weight:700; margin-top:4px;">Kunci: ${escapeHtml(keyStr)}</div>
-            </td>
-            <td>${item.FullCorrectCount} / ${item.TotalParticipants}</td>
-            <td>
-              <strong>P = ${item.DifficultyIndexP}</strong>
-              <div><span class="badge badge-gray">${escapeHtml(item.DifficultyCategory)}</span></div>
-            </td>
-            <td>
-              <strong>D = ${item.DiscIndexD}</strong>
-              <div><span class="badge badge-blue">${escapeHtml(item.DiscCategory)}</span></div>
-            </td>
-            <td>${distHtml}</td>
-            <td><span class="badge ${recBadge}">${escapeHtml(item.Recommendation)}</span></td>
-            <td style="font-size:11.5px; color:var(--text-muted); max-width:240px;">${escapeHtml(item.AnalysisNote)}</td>
-          </tr>
-        `;
-      }).join('');
-    }
-
-    async function loadSubjectSummaryAnalysis() {
-      const subjectId = document.getElementById('analysisSubjectSelect').value;
-      if (!subjectId) return;
-      const res = await callBackend('getAnalysisBySubject', [STATE.token, subjectId], 'Memuat rekap analisis per mata pelajaran...');
-      if (!res.success) return;
-
-      document.getElementById('itemAnalysisContentContainer').classList.add('hidden');
-      document.getElementById('subjectAnalysisContainer').classList.remove('hidden');
-
-      const tbody = document.getElementById('subjectAnalysisTableBody');
-      if (res.examsSummary.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:20px;">Belum ada data ujian pada mata pelajaran ini.</td></tr>';
-        return;
-      }
-
-      tbody.innerHTML = res.examsSummary.map(s => `
-        <tr>
-          <td><strong>${escapeHtml(s.ExamTitle)}</strong></td>
-          <td>${escapeHtml(s.SubjectName)}</td>
-          <td>${escapeHtml(s.ExamDate)}</td>
-          <td>${s.ParticipantCount} Siswa</td>
-          <td><strong>${s.AverageGrade}</strong></td>
-          <td><span class="badge badge-green">${s.PassPercentage}%</span></td>
-          <td>
-            <button class="btn btn-primary btn-sm" onclick="shortcutToExamAnalysis('${s.ExamID}')">
-              <i class="fa-solid fa-magnifying-glass-chart"></i> Buka Detail Butir
-            </button>
-          </td>
-        </tr>
-      `).join('');
-    }
-
-    function exportResultsToExcel() {
-      if (!STATE.currentReportData || !STATE.currentReportData.participantResults) {
-        showToast('Tampilkan laporan ujian terlebih dahulu sebelum mengekspor ke Excel.', 'warning');
-        return;
-      }
-      const rows = STATE.currentReportData.participantResults.map((r, i) => ({
-        Peringkat: i + 1,
-        NIS: r.NIS,
-        Nama_Siswa: r.StudentName,
-        Kelas: r.ClassName,
-        Jumlah_Benar: r.CorrectCount,
-        Jumlah_Salah: r.WrongCount,
-        Tidak_Dijawab: r.UnansweredCount,
-        Skor_Perolehan: r.TotalScoreObtained,
-        Skor_Maksimal: r.TotalMaxScore,
-        Nilai_Akhir: r.FinalGrade,
-        Status_Ketuntasan: r.IsPassed,
-        Waktu_Selesai: r.SubmitTime
-      }));
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Hasil_Ujian');
-      XLSX.writeFile(wb, 'Laporan_Hasil_Ujian_' + STATE.currentReportData.exam.ExamTitle.replace(/\s+/g, '_') + '.xlsx');
-    }
-
-    function exportItemAnalysisToExcel() {
-      if (!STATE.currentAnalysisData || !STATE.currentAnalysisData.items) {
-        showToast('Hitung analisis butir soal terlebih dahulu sebelum mengekspor ke Excel.', 'warning');
-        return;
-      }
-      const rows = STATE.currentAnalysisData.items.map(item => ({
-        No_Soal: item.QuestionNumber,
-        Jenis_Soal: item.QuestionType,
-        Pertanyaan: item.QuestionText,
-        Jumlah_Peserta_JS: item.TotalParticipants,
-        Jawab_Benar_Penuh_B: item.FullCorrectCount,
-        Indeks_Kesukaran_P: item.DifficultyIndexP,
-        Kategori_Kesukaran: item.DifficultyCategory,
-        Indeks_Daya_Pembeda_D: item.DiscIndexD,
-        Kategori_Daya_Pembeda: item.DiscCategory,
-        Pengecoh_Tidak_Berfungsi: item.InactiveDistractors,
-        Rekomendasi: item.Recommendation,
-        Catatan_Analisis: item.AnalysisNote
-      }));
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Analisis_Butir_Soal');
-      XLSX.writeFile(wb, 'Analisis_Butir_Soal_' + STATE.currentAnalysisData.exam.ExamTitle.replace(/\s+/g, '_') + '.xlsx');
-    }
-
-    // Hitung otomatis skor esai berdasarkan kata kunci di Pembahasan (format: KUNCI: kata1, kata2)
-    function computeAutoKeywordEssayScore(studentAnswerText, discussionText, maxWeight) {
-      const ans = String(studentAnswerText || '').toLowerCase().trim();
-      if (!ans || ans === '-') return 0;
-      const m = String(discussionText || '').match(/KUNCI\s*:\s*([^\n]+)/i);
-      if (!m || !m[1]) return null; // Tidak ada kata kunci -> murni koreksi manual
-      const keywords = m[1].split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
-      if (keywords.length === 0) return null;
-      let matched = 0;
-      keywords.forEach(kw => {
-        if (ans.includes(kw)) matched++;
-      });
-      return Math.round(((matched / keywords.length) * maxWeight) * 100) / 100;
-    }
-
-    async function openParticipantDetailModal(participantId) {
-      const res = await callBackend('getParticipantResultDetail', [STATE.token, participantId], 'Memuat rincian jawaban peserta...');
-      if (!res.success) {
-        showToast(res.message, 'error');
-        return;
-      }
-
-      const isTeacher = STATE.session && STATE.session.Role === 'GURU';
-      const s = res.summary;
-      const rowsHtml = (res.details || []).map(d => {
-        const isPgEssay = d.QuestionType === 'PG_ESSAY';
-        const isEssay = d.QuestionType === 'ESSAY';
-        let stuAnsHtml = '';
-        let plainEssayText = '';
-
-        if (isPgEssay && d.StudentAnswer && typeof d.StudentAnswer === 'object') {
-          plainEssayText = d.StudentAnswer.essay || '';
-          stuAnsHtml = `<div><strong>PG:</strong> ${escapeHtml(d.StudentAnswer.choice || '-')}</div><div style="margin-top:4px; white-space:pre-wrap; background:#fefce8; padding:6px; border-radius:6px;"><strong>Alasan:</strong> ${escapeHtml(plainEssayText || '(Kosong)')}</div>`;
-        } else {
-          const stuAnsStr = typeof d.StudentAnswer === 'object' ? JSON.stringify(d.StudentAnswer) : String(d.StudentAnswer || '-');
-          plainEssayText = stuAnsStr;
-          stuAnsHtml = `<strong>${escapeHtml(stuAnsStr)}</strong>`;
-        }
-
-        const keyStr = typeof d.AnswerKey === 'object' ? JSON.stringify(d.AnswerKey) : String(d.AnswerKey || '-');
-        const maxSc = parseFloat(d.MaxScore) || 1;
-        let curSc = parseFloat(d.ScoreObtained) || 0;
-
-        // Jika Esai masih 0 namun guru menuliskan "KUNCI: kata1, kata2" di Pembahasan, tampilkan saran skor otomatis
-        let autoHint = '';
-        if (isEssay && curSc === 0) {
-          const autoSc = computeAutoKeywordEssayScore(plainEssayText, d.Discussion, maxSc);
-          if (autoSc !== null && autoSc > 0) {
-            curSc = autoSc;
-            autoHint = `<div style="font-size:10.5px; color:var(--success); font-weight:700;">Saran Kata Kunci: ${autoSc}</div>`;
-          }
-        }
-
-        let scoreCellHtml = `<strong>${curSc} / ${maxSc}</strong>`;
-        if (isTeacher && (isEssay || isPgEssay)) {
-          scoreCellHtml = `
-            <div style="display:flex; align-items:center; gap:6px;">
-              <input type="number" step="0.5" min="0" max="${maxSc}" class="form-control essay-manual-score-input"
-                data-question-id="${escapeHtml(d.QuestionID || '')}"
-                data-qnumber="${d.Number}"
-                data-max-score="${maxSc}"
-                value="${curSc}"
-                style="width:76px; padding:5px 8px; font-weight:700; text-align:center;">
-              <span style="font-size:12px; font-weight:700;">/ ${maxSc}</span>
-            </div>
-            ${autoHint}
-          `;
-        }
-
-        return `
-          <tr>
-            <td><strong>#${d.Number}</strong></td>
-            <td><span class="badge ${isEssay ? 'badge-yellow' : 'badge-blue'}">${escapeHtml(d.QuestionType)}</span></td>
-            <td>${formatRichText(d.QuestionText)}</td>
-            <td style="${(isEssay || isPgEssay) ? 'white-space:pre-wrap; min-width:220px; background:#fefce8;' : ''}">${stuAnsHtml}</td>
-            <td>${isEssay ? '<span class="badge badge-yellow">Kata Kunci / Manual</span>' : `<span class="badge badge-green">${escapeHtml(keyStr)}</span>`}</td>
-            <td>${scoreCellHtml}</td>
-            <td style="font-size:12px;">${escapeHtml(d.Discussion)}</td>
-          </tr>
-        `;
-      }).join('');
-
-      const hasEssayInputs = isTeacher && (res.details || []).some(d => d.QuestionType === 'ESSAY' || d.QuestionType === 'PG_ESSAY');
-
-      const body = `
-        <div style="margin-bottom:14px; padding:12px; background:#f8fafc; border-radius:8px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-          <div><strong>Nama Peserta:</strong> ${escapeHtml(s.StudentName)} (${escapeHtml(s.NIS)}) - ${escapeHtml(s.ClassName)}</div>
-          <div><strong>Nilai Akhir Saat Ini:</strong> <span class="badge badge-blue" style="font-size:14px;">${s.FinalGrade} (${escapeHtml(s.IsPassed)})</span></div>
-        </div>
-        ${hasEssayInputs ? `<div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; padding:10px 12px; border-radius:8px; font-size:12.5px; margin-bottom:12px;">
-          <i class="fa-solid fa-circle-info"></i> <strong>Penilaian Gabungan Otomatis & Manual:</strong> Anda dapat mengubah poin soal Essay (termasuk memberi nilai setengah/parsial) pada kolom <strong>Skor</strong>, lalu klik <strong>Simpan & Akumulasi Nilai Akhir</strong>.
-        </div>` : ''}
-        <div class="table-responsive">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>No</th>
-                <th>Jenis</th>
-                <th>Pertanyaan</th>
-                <th>Jawaban Siswa</th>
-                <th>Kunci Jawaban</th>
-                <th>Skor</th>
-                <th>Pembahasan</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      `;
-      const footer = `
-        <button class="btn btn-outline" onclick="closeUniversalModal()">Tutup</button>
-        ${hasEssayInputs ? `<button class="btn btn-success" onclick="saveManualEssayGrades('${participantId}')"><i class="fa-solid fa-floppy-disk"></i> Simpan & Akumulasi Nilai Akhir</button>` : ''}
-      `;
-      openUniversalModal('Rincian Jawaban & Koreksi Nilai: ' + escapeHtml(res.exam.ExamTitle), body, footer, true);
-      renderMathJax(document.getElementById('universalModalBody'));
-    }
-
-    async function saveManualEssayGrades(participantId) {
-      const inputs = Array.from(document.querySelectorAll('.essay-manual-score-input'));
-      if (inputs.length === 0) return;
-
-      showLoading('Menyimpan koreksi esai & mengakumulasi nilai akhir...');
-      try {
-        const sb = getSupabaseClient();
-        const { data: partRow } = await sb.from('exam_participants').select('*').eq('ParticipantID', participantId).single();
-        if (!partRow) throw new Error('Data peserta tidak ditemukan.');
-
-        const { data: eqRows } = await sb.from('exam_questions').select('QuestionID, OrderNumber').eq('ExamID', partRow.ExamID);
-        const orderToQid = {};
-        (eqRows || []).forEach(r => { orderToQid[String(r.OrderNumber)] = r.QuestionID; });
-
-        for (const inp of inputs) {
-          const qId = inp.getAttribute('data-question-id') || orderToQid[inp.getAttribute('data-qnumber')];
-          const maxSc = parseFloat(inp.getAttribute('data-max-score')) || 1;
-          let val = parseFloat(inp.value);
-          if (isNaN(val) || val < 0) val = 0;
-          if (val > maxSc) val = maxSc;
-
-          if (qId) {
-            await sb.from('answers').update({
-              ScoreObtained: val,
-              MaxScore: maxSc,
-              IsCorrect: val >= maxSc ? 'TRUE' : (val > 0 ? 'PARTIAL' : 'FALSE')
-            }).eq('ParticipantID', participantId).eq('QuestionID', qId);
-          }
-        }
-
-        // Hitung ulang total keseluruhan PG + Essay dari tabel answers
-        const { data: allAns } = await sb.from('answers').select('*').eq('ParticipantID', participantId);
-        let totObt = 0, totMax = 0, corr = 0, wrong = 0, unans = 0;
-        (allAns || []).forEach(a => {
-          const sc = parseFloat(a.ScoreObtained) || 0;
-          const mx = parseFloat(a.MaxScore) || 1;
-          totObt += sc;
-          totMax += mx;
-          const ansStr = String(a.StudentAnswerJSON || '').trim();
-          if (!ansStr || ansStr === '""' || ansStr === '"-"' || ansStr === 'null') {
-            unans++;
-          } else if (sc > 0) {
-            corr++;
-          } else {
-            wrong++;
-          }
-        });
-
-        const examObj = STATE.master.exams.find(e => String(e.ExamID) === String(partRow.ExamID));
-        const kkm = examObj ? (parseFloat(examObj.KKM) || 75) : 75;
-        const finalGrade = totMax > 0 ? Math.round(((totObt / totMax) * 100) * 100) / 100 : 0;
-        const isPassed = finalGrade >= kkm ? 'TUNTAS' : 'BELUM TUNTAS';
-
-        await sb.from('results').update({
-          TotalScoreObtained: Math.round(totObt * 100) / 100,
-          TotalMaxScore: Math.round(totMax * 100) / 100,
-          FinalGrade: finalGrade,
-          CorrectCount: corr,
-          WrongCount: wrong,
-          UnansweredCount: unans,
-          IsPassed: isPassed
-        }).eq('ParticipantID', participantId);
-
-        showToast(`Nilai berhasil diperbarui! Nilai Akhir sekarang: ${finalGrade} (${isPassed})`, 'success');
-        closeUniversalModal();
-        await loadExamResultsAndAnalysis('RESULTS');
-      } catch (err) {
-        showToast('Gagal menyimpan koreksi esai: ' + err.message, 'error');
       } finally {
         hideLoading();
       }
