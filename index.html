@@ -4574,6 +4574,58 @@
           }
         };
 
+function renderExamResultsReportView(data) {
+          document.getElementById('reportContentContainer').classList.remove('hidden');
+          const st = data.summaryStats;
+          const ex = data.exam;
+
+          document.getElementById('printLogoResults').src = STATE.settings.SCHOOL_LOGO || '';
+          document.getElementById('printSchoolNameResults').textContent = STATE.settings.SCHOOL_NAME || '';
+          document.getElementById('printSchoolAddressResults').textContent = STATE.settings.SCHOOL_ADDRESS || '';
+          document.getElementById('printExamTitleResults').textContent =
+            `LAPORAN HASIL UJIAN: ${ex.ExamTitle} | MATA PELAJARAN: ${ex.SubjectName} | KKM: ${ex.KKM || 75}`;
+
+          document.getElementById('repTotalParticipants').textContent = st.totalParticipants;
+          document.getElementById('repAvgGrade').textContent = st.averageGrade;
+          document.getElementById('repMaxMinGrade').textContent = `${st.highestGrade} / ${st.lowestGrade}`;
+          document.getElementById('repPassRate').textContent = `${st.passPercentage}%`;
+          document.getElementById('repPassDetailText').textContent = `Tuntas: ${st.passedCount} | Belum: ${st.failedCount}`;
+
+          const tbody = document.getElementById('resultsReportTableBody');
+          const list = data.participantResults || [];
+          if (list.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="11" style="text-align:center; padding:24px;">Belum ada siswa yang mengumpulkan ujian pada jadwal ini.</td></tr>';
+            return;
+          }
+
+          tbody.innerHTML = list.map((r, idx) => {
+            const isTuntas = (parseFloat(r.FinalGrade) || 0) >= (parseFloat(ex.KKM) || 75) || String(r.IsPassed).toUpperCase() === 'TUNTAS';
+            return `
+              <tr>
+                <td><strong>#${idx + 1}</strong></td>
+                <td>${escapeHtml(r.NIS)}</td>
+                <td><strong>${escapeHtml(r.StudentName)}</strong></td>
+                <td>${escapeHtml(r.ClassName)}</td>
+                <td style="color:var(--success); font-weight:700;">${r.CorrectCount || 0}</td>
+                <td style="color:var(--danger); font-weight:700;">${r.WrongCount || 0}</td>
+                <td>${r.UnansweredCount || 0}</td>
+                <td>${r.TotalScoreObtained || 0} / ${r.TotalMaxScore || 0}</td>
+                <td><span class="badge badge-blue" style="font-size:13.5px;">${r.FinalGrade || 0}</span></td>
+                <td>
+                  <span class="badge ${isTuntas ? 'badge-green' : 'badge-red'}">${isTuntas ? 'TUNTAS' : 'BELUM TUNTAS'}</span>
+                </td>
+                <td class="no-print">
+                  <button class="btn btn-primary btn-sm" onclick="openParticipantDetailModal('${r.ParticipantID}')">
+                    <i class="fa-solid fa-pen-to-square"></i> Detail & Koreksi Essay
+                  </button>
+                </td>
+              </tr>
+            `;
+          }).join('');
+        }
+
+        STATE.currentReportData = reportPayload;
+        renderExamResultsReportView(reportPayload);
         STATE.currentReportData = reportPayload;
         renderExamResultsReportView(reportPayload);
 
