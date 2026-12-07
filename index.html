@@ -4515,12 +4515,17 @@
         const mergedMap = {};
         filteredResults.forEach(r => {
           const pid = String(r.ParticipantID || r.participantid);
+          const partObj = finishedParts.find(p => String(p.ParticipantID || p.participantid) === pid) || {};
+          const stId = String(r.StudentID || r.studentid || partObj.StudentID || partObj.studentid || '');
+          const st = (STATE.master.students || []).find(s => String(s.StudentID) === stId) || {};
+
           mergedMap[pid] = {
             ...r,
             ParticipantID: pid,
-            NIS: r.NIS || r.nis || '-',
-            StudentName: r.StudentName || r.studentname || 'Siswa',
-            ClassName: r.ClassName || r.classname || '-',
+            StudentID: stId,
+            NIS: r.NIS || r.nis || st.NIS || '-',
+            StudentName: r.StudentName || r.studentname || st.FullName || 'Siswa',
+            ClassName: r.ClassName || r.classname || st.ClassName || '-',
             CorrectCount: r.CorrectCount ?? r.correctcount ?? 0,
             WrongCount: r.WrongCount ?? r.wrongcount ?? 0,
             UnansweredCount: r.UnansweredCount ?? r.unansweredcount ?? 0,
@@ -4556,6 +4561,88 @@
             };
           }
         });
+
+        // 4. Hitung ulang otomatis dari tabel answers apabila FinalGrade masih 0 atau belum tersimpan di results
+        const needRecalcList = Object.values(mergedMap).filter(item =>
+          (parseFloat(item.FinalGrade) || 0) === 0 &&
+          (parseInt(item.CorrectCount, 10) || 0) === 0
+        );
+
+        if (needRecalcList.length > 0) {
+          const { data: eqList } = await sb.from('exam_questions').select('*').eq('ExamID', examId);
+          const pids = needRecalcList.map(x => x.ParticipantID);
+          const { data: allAns } = await sb.from('answers').select('*').in('ParticipantID', pids).limit(10000);
+
+          if (eqList && eqList.length > 0 && allAns && allAns.length > 0) {
+            const kkmVal = parseFloat(examObj.KKM) || 75;
+            for (const item of needRecalcList) {
+              const pAns = allAns.filter(a => String(a.ParticipantID) === String(item.ParticipantID));
+              if (pAns.length === 0) continue;
+
+              let totObt = 0, totMax = 0, corr = 0, wrong = 0, unans = 0;
+              for (const eq of eqList) {
+                let snap = {};
+                try { snap = JSON.parse(eq.QuestionSnapshotJSON || '{}'); } catch (e) {}
+                const w = parseFloat(snap.Weight) || 1;
+                const ansRow = pAns.find(a => String(a.QuestionID) === String(eq.QuestionID));
+
+                if (snap.QuestionType === 'ESSAY') continue;
+
+                totMax += w;
+                let parsedAns = null;
+                if (ansRow && ansRow.StudentAnswerJSON) {
+                  try { parsedAns = JSON.parse(ansRow.StudentAnswerJSON); } catch (e) { parsedAns = ansRow.StudentAnswerJSON; }
+                }
+
+                const isEmpty = parsedAns === null || parsedAns === undefined || parsedAns === '' ||
+                  (Array.isArray(parsedAns) && parsedAns.length === 0) ||
+                  (typeof parsedAns === 'object' && Object.keys(parsedAns).length === 0);
+
+                if (isEmpty) {
+                  unans++;
+                  continue;
+                }
+
+                let scoreObt = parseFloat(ansRow.ScoreObtained) || 0;
+                let isCorrect = String(ansRow.IsCorrect || '').toUpperCase() === 'TRUE';
+
+                // Hitung manual dari kunci snapshot jika ScoreObtained di database masih 0
+                if (scoreObt === 0 && !isCorrect) {
+                  if (snap.QuestionType === 'PG' || snap.QuestionType === 'PG_ESSAY') {
+                    const chosen = (typeof parsedAns === 'object') ? String(parsedAns.choice || '').trim().toUpperCase() : String(parsedAns).trim().toUpperCase();
+                    const keyOpt = String(snap.AnswerKey || '').trim().toUpperCase();
+                    if (chosen && chosen === keyOpt) {
+                      isCorrect = true;
+                      scoreObt = w;
+                    }
+                  } else if (snap.QuestionType === 'PGK') {
+                    const chosenArr = Array.isArray(parsedAns) ? parsedAns.map(x => String(x).trim().toUpperCase()) : [];
+                    const keyArr = Array.isArray(snap.AnswerKey)
+                      ? snap.AnswerKey.map(x => String(x).trim().toUpperCase())
+                      : String(snap.AnswerKey || '').split(/[\s,;]+/).filter(Boolean).map(x => x.toUpperCase());
+                    if (keyArr.length > 0 && chosenArr.length === keyArr.length && keyArr.every(k => chosenArr.includes(k))) {
+                      isCorrect = true;
+                      scoreObt = w;
+                    }
+                  }
+                }
+
+                totObt += scoreObt;
+                if (isCorrect || scoreObt > 0) corr++;
+                else wrong++;
+              }
+
+              const finalGrade = totMax > 0 ? Math.round(((totObt / totMax) * 100) * 100) / 100 : 0;
+              item.CorrectCount = corr;
+              item.WrongCount = wrong;
+              item.UnansweredCount = unans;
+              item.TotalScoreObtained = Math.round(totObt * 100) / 100;
+              item.TotalMaxScore = Math.round(totMax * 100) / 100;
+              item.FinalGrade = finalGrade;
+              item.IsPassed = finalGrade >= kkmVal ? 'TUNTAS' : 'BELUM TUNTAS';
+            }
+          }
+        }
 
         const participants = Object.values(mergedMap).sort((a, b) => (parseFloat(b.FinalGrade) || 0) - (parseFloat(a.FinalGrade) || 0));
         const totalP = participants.length;
