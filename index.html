@@ -5305,39 +5305,262 @@
       await executeFinalExamSubmit();
     }
 
-    async function executeFinalExamSubmit() {
-      closeUniversalModal();
-      _cheatListenerActive = false;
-      if (STATE.examRunner.timerInterval) {
-        clearInterval(STATE.examRunner.timerInterval);
+    async function loadExamResultsAndAnalysis(mode) {
+      const selectEl = mode === 'RESULTS'
+        ? document.getElementById('reportExamSelect')
+        : document.getElementById('analysisExamSelect');
+      const examId = selectEl.value;
+      if (!examId) {
+        showToast('Pilih jadwal ujian terlebih dahulu.', 'warning');
+        return;
       }
 
-      const res = await callBackend('submitStudentExam', [STATE.token, STATE.examRunner.participantId], 'Mengumpulkan & menilai hasil ujian Anda...');
-      document.getElementById('examRunnerView').classList.add('hidden');
-      document.getElementById('studentDashboardView').classList.remove('hidden');
+      document.getElementById('reportExamSelect').value = examId;
+      document.getElementById('analysisExamSelect').value = examId;
 
-      if (res && res.success) {
-        if (res.showScore && res.result) {
-          const r = res.result;
-          const modalBody = `
-            <div style="text-align:center; padding:10px;">
-              <div style="font-size:48px; color:var(--success); margin-bottom:10px;"><i class="fa-solid fa-circle-check"></i></div>
-              <h3 style="font-size:18px; margin-bottom:6px;">Ujian Berhasil Dikumpulkan!</h3>
-              <div style="font-size:42px; font-weight:800; color:var(--primary-dark); margin:12px 0;">${r.FinalGrade}</div>
-              <span class="badge ${r.IsPassed === 'TUNTAS' ? 'badge-green' : 'badge-red'}" style="font-size:13px; padding:6px 16px;">${escapeHtml(r.IsPassed)}</span>
-              <div style="margin-top:16px; font-size:13px; color:var(--text-muted);">
-                Benar: <strong>${r.CorrectCount}</strong> | Salah: <strong>${r.WrongCount}</strong> | Skor: <strong>${r.TotalScoreObtained} / ${r.TotalMaxScore}</strong>
-              </div>
-            </div>
-          `;
-          openUniversalModal('Hasil Penilaian Ujian', modalBody, `<button class="btn btn-primary" onclick="closeUniversalModal()">Tutup</button>`);
-        } else {
-          showToast(res.message, 'success');
+      showLoading('Memuat & menyinkronkan laporan hasil ujian...');
+      try {
+        const sb = getSupabaseClient();
+        const normExamId = String(examId).trim();
+        const examObj = STATE.master.exams.find(e => String(e.ExamID).trim() === normExamId) || { ExamID: normExamId, ExamTitle: 'Ujian', SubjectName: '-', KKM: 75 };
+
+        // 1. Ambil seluruh baris results & exam_participants (tanpa terblokir perbedaan nama kolom/case)
+        const [{ data: allResRows }, { data: allPartRows }] = await Promise.all([
+          sb.from('results').select('*').limit(10000),
+          sb.from('exam_participants').select('*').limit(10000)
+        ]);
+
+        const getVal = (obj, keys) => {
+          for (const k of keys) {
+            if (obj && obj[k] !== undefined && obj[k] !== null) return obj[k];
+          }
+          return undefined;
+        };
+
+        const filteredResults = (allResRows || []).filter(r =>
+          String(getVal(r, ['ExamID', 'examid', 'exam_id']) || '').trim() === normExamId
+        );
+
+        const examParts = (allPartRows || []).filter(p =>
+          String(getVal(p, ['ExamID', 'examid', 'exam_id']) || '').trim() === normExamId
+        );
+
+        const finishedParts = examParts.filter(p => {
+          const stStr = String(getVal(p, ['Status', 'status']) || '').toUpperCase().trim();
+          const hasEndTime = Boolean(getVal(p, ['EndTime', 'endtime', 'end_time', 'SubmitTime', 'submittime']));
+          return ['SUBMITTED', 'SELESAI', 'FINISHED', 'DONE', 'COMPLETED'].includes(stStr) || hasEndTime;
+        });
+
+        // 2. Gabungkan data dari tabel results dan exam_participants
+        const mergedMap = {};
+
+        filteredResults.forEach(r => {
+          const pid = String(getVal(r, ['ParticipantID', 'participantid', 'participant_id']) || '').trim();
+          const partObj = examParts.find(p => String(getVal(p, ['ParticipantID', 'participantid', 'participant_id']) || '').trim() === pid) || {};
+          const stId = String(getVal(r, ['StudentID', 'studentid', 'student_id']) || getVal(partObj, ['StudentID', 'studentid', 'student_id']) || '').trim();
+          const st = (STATE.master.students || []).find(s => String(s.StudentID).trim() === stId) || {};
+          const keyId = pid || stId;
+          if (!keyId) return;
+
+          mergedMap[keyId] = {
+            ...r,
+            ParticipantID: pid,
+            StudentID: stId,
+            NIS: getVal(r, ['NIS', 'nis']) || st.NIS || '-',
+            StudentName: getVal(r, ['StudentName', 'studentname', 'student_name']) || st.FullName || 'Siswa',
+            ClassName: getVal(r, ['ClassName', 'classname', 'class_name']) || st.ClassName || '-',
+            CorrectCount: Number(getVal(r, ['CorrectCount', 'correctcount', 'correct_count']) || 0),
+            WrongCount: Number(getVal(r, ['WrongCount', 'wrongcount', 'wrong_count']) || 0),
+            UnansweredCount: Number(getVal(r, ['UnansweredCount', 'unansweredcount', 'unanswered_count']) || 0),
+            TotalScoreObtained: Number(getVal(r, ['TotalScoreObtained', 'totalscoreobtained', 'total_score_obtained']) || 0),
+            TotalMaxScore: Number(getVal(r, ['TotalMaxScore', 'totalmaxscore', 'total_max_score']) || 0),
+            FinalGrade: Number(getVal(r, ['FinalGrade', 'finalgrade', 'final_grade']) || 0),
+            IsPassed: getVal(r, ['IsPassed', 'ispassed', 'is_passed']) || 'BELUM TUNTAS',
+            _fromResultsTable: true
+          };
+        });
+
+        finishedParts.forEach(p => {
+          const pid = String(getVal(p, ['ParticipantID', 'participantid', 'participant_id']) || '').trim();
+          const stId = String(getVal(p, ['StudentID', 'studentid', 'student_id']) || '').trim();
+          const keyId = pid || stId;
+          if (!keyId || mergedMap[keyId]) return;
+
+          const st = (STATE.master.students || []).find(s => String(s.StudentID).trim() === stId) || {};
+          const grade = Number(getVal(p, ['FinalGrade', 'finalgrade', 'final_grade']) || 0);
+          const kkm = Number(examObj.KKM || 75);
+
+          mergedMap[keyId] = {
+            ParticipantID: pid,
+            ExamID: normExamId,
+            StudentID: stId,
+            NIS: st.NIS || '-',
+            StudentName: st.FullName || 'Siswa',
+            ClassName: st.ClassName || '-',
+            CorrectCount: 0,
+            WrongCount: 0,
+            UnansweredCount: 0,
+            TotalScoreObtained: Number(getVal(p, ['Score', 'score']) || 0),
+            TotalMaxScore: Number(examObj.QuestionCount || 0),
+            FinalGrade: grade,
+            IsPassed: grade >= kkm ? 'TUNTAS' : 'BELUM TUNTAS',
+            SubmitTime: getVal(p, ['EndTime', 'endtime', 'SubmitTime']) || '-',
+            _fromResultsTable: false
+          };
+        });
+
+        // 3. Hitung ulang otomatis dari tabel answers bagi siswa yang nilainya masih 0 atau belum masuk tabel results
+        const needRecalcList = Object.values(mergedMap).filter(item =>
+          !item._fromResultsTable || ((Number(item.FinalGrade) || 0) === 0 && (Number(item.CorrectCount) || 0) === 0)
+        );
+
+        if (needRecalcList.length > 0) {
+          const { data: eqList } = await sb.from('exam_questions').select('*').eq('ExamID', normExamId);
+          const pids = needRecalcList.map(x => x.ParticipantID).filter(Boolean);
+          const { data: allAns } = pids.length > 0
+            ? await sb.from('answers').select('*').in('ParticipantID', pids).limit(10000)
+            : { data: [] };
+
+          if (eqList && eqList.length > 0 && allAns && allAns.length > 0) {
+            const kkmVal = Number(examObj.KKM || 75);
+            for (const item of needRecalcList) {
+              const pAns = allAns.filter(a => String(getVal(a, ['ParticipantID', 'participantid']) || '').trim() === item.ParticipantID);
+              if (pAns.length === 0) continue;
+
+              let totObt = 0, totMax = 0, corr = 0, wrong = 0, unans = 0;
+              for (const eq of eqList) {
+                let snap = {};
+                try { snap = JSON.parse(eq.QuestionSnapshotJSON || '{}'); } catch (e) {}
+                const w = parseFloat(snap.Weight) || 1;
+                const ansRow = pAns.find(a => String(getVal(a, ['QuestionID', 'questionid']) || '').trim() === String(eq.QuestionID).trim());
+
+                if (snap.QuestionType === 'ESSAY') continue;
+
+                totMax += w;
+                let parsedAns = null;
+                if (ansRow && ansRow.StudentAnswerJSON) {
+                  try { parsedAns = JSON.parse(ansRow.StudentAnswerJSON); } catch (e) { parsedAns = ansRow.StudentAnswerJSON; }
+                }
+
+                const isEmpty = parsedAns === null || parsedAns === undefined || parsedAns === '' ||
+                  (Array.isArray(parsedAns) && parsedAns.length === 0) ||
+                  (typeof parsedAns === 'object' && Object.keys(parsedAns).length === 0);
+
+                if (isEmpty) {
+                  unans++;
+                  continue;
+                }
+
+                let scoreObt = parseFloat(ansRow.ScoreObtained) || 0;
+                let isCorrect = String(ansRow.IsCorrect || '').toUpperCase() === 'TRUE';
+
+                if (scoreObt === 0 && !isCorrect) {
+                  if (snap.QuestionType === 'PG' || snap.QuestionType === 'PG_ESSAY') {
+                    const chosen = (typeof parsedAns === 'object') ? String(parsedAns.choice || '').trim().toUpperCase() : String(parsedAns).trim().toUpperCase();
+                    const keyOpt = String(snap.AnswerKey || '').trim().toUpperCase();
+                    if (chosen && chosen === keyOpt) {
+                      isCorrect = true;
+                      scoreObt = w;
+                    }
+                  } else if (snap.QuestionType === 'PGK') {
+                    const chosenArr = Array.isArray(parsedAns) ? parsedAns.map(x => String(x).trim().toUpperCase()) : [];
+                    const keyArr = Array.isArray(snap.AnswerKey)
+                      ? snap.AnswerKey.map(x => String(x).trim().toUpperCase())
+                      : String(snap.AnswerKey || '').split(/[\s,;]+/).filter(Boolean).map(x => x.toUpperCase());
+                    if (keyArr.length > 0 && chosenArr.length === keyArr.length && keyArr.every(k => chosenArr.includes(k))) {
+                      isCorrect = true;
+                      scoreObt = w;
+                    }
+                  }
+                }
+
+                totObt += scoreObt;
+                if (isCorrect || scoreObt > 0) corr++;
+                else wrong++;
+              }
+
+              const finalGrade = totMax > 0 ? Math.round(((totObt / totMax) * 100) * 100) / 100 : 0;
+              item.CorrectCount = corr;
+              item.WrongCount = wrong;
+              item.UnansweredCount = unans;
+              item.TotalScoreObtained = Math.round(totObt * 100) / 100;
+              item.TotalMaxScore = Math.round(totMax * 100) / 100;
+              item.FinalGrade = finalGrade;
+              item.IsPassed = finalGrade >= kkmVal ? 'TUNTAS' : 'BELUM TUNTAS';
+
+              // Simpan permanen ke tabel results jika sebelumnya belum tercatat
+              if (!item._fromResultsTable && item.ParticipantID) {
+                try {
+                  await sb.from('results').insert([{
+                    ParticipantID: item.ParticipantID,
+                    ExamID: normExamId,
+                    StudentID: item.StudentID,
+                    NIS: item.NIS,
+                    StudentName: item.StudentName,
+                    ClassName: item.ClassName,
+                    CorrectCount: item.CorrectCount,
+                    WrongCount: item.WrongCount,
+                    UnansweredCount: item.UnansweredCount,
+                    TotalScoreObtained: item.TotalScoreObtained,
+                    TotalMaxScore: item.TotalMaxScore,
+                    FinalGrade: item.FinalGrade,
+                    IsPassed: item.IsPassed,
+                    SubmitTime: item.SubmitTime || new Date().toISOString()
+                  }]);
+                } catch (insErr) {}
+              }
+            }
+          }
         }
-      }
-      loadStudentDashboard();
-    }
 
+        const participants = Object.values(mergedMap).sort((a, b) => (parseFloat(b.FinalGrade) || 0) - (parseFloat(a.FinalGrade) || 0));
+        const totalP = participants.length;
+        const grades = participants.map(r => parseFloat(r.FinalGrade) || 0);
+        const avgGrade = totalP > 0 ? Math.round((grades.reduce((a, b) => a + b, 0) / totalP) * 100) / 100 : 0;
+        const highGrade = totalP > 0 ? Math.max(...grades) : 0;
+        const lowGrade = totalP > 0 ? Math.min(...grades) : 0;
+        const kkmVal = parseFloat(examObj.KKM) || 75;
+        const passedCnt = participants.filter(r => (parseFloat(r.FinalGrade) || 0) >= kkmVal || String(r.IsPassed).toUpperCase() === 'TUNTAS').length;
+        const failedCnt = totalP - passedCnt;
+        const passPct = totalP > 0 ? Math.round((passedCnt / totalP) * 100) : 0;
+
+        const reportPayload = {
+          success: true,
+          exam: examObj,
+          participantResults: participants,
+          summaryStats: {
+            totalParticipants: totalP,
+            averageGrade: avgGrade,
+            highestGrade: highGrade,
+            lowestGrade: lowGrade,
+            passedCount: passedCnt,
+            failedCount: failedCnt,
+            passPercentage: passPct
+          }
+        };
+
+        STATE.currentReportData = reportPayload;
+        renderExamResultsReportView(reportPayload);
+
+        if (mode === 'ANALYSIS') {
+          try {
+            const anlRes = await callBackend('calculateExamItemAnalysis', [STATE.token, examId], null);
+            if (anlRes && anlRes.success) {
+              STATE.currentAnalysisData = anlRes;
+              renderItemAnalysisView(anlRes);
+            } else {
+              showToast((anlRes && anlRes.message) || 'Belum ada data analisis butir soal.', 'warning');
+            }
+          } catch (anlErr) {
+            showToast('Analisis butir soal belum tersedia: ' + anlErr.message, 'warning');
+          }
+        }
+      } catch (err) {
+        showToast('Gagal memuat laporan hasil ujian: ' + err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
 /* ================= MONITORING, DETEKSI KECURANGAN & RESET LOGIN ================= */
     let _cheatCount = 0;
     let _cheatListenerActive = false;
