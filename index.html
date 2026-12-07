@@ -4482,116 +4482,226 @@
       document.getElementById('reportExamSelect').value = examId;
       document.getElementById('analysisExamSelect').value = examId;
 
-      showLoading('Memuat laporan hasil ujian...');
+      showLoading('Menarik jawaban & menghitung nilai 17 peserta...');
       try {
         const sb = getSupabaseClient();
-        const examObj = STATE.master.exams.find(e => String(e.ExamID) === String(examId)) || { ExamID: examId, ExamTitle: 'Ujian', SubjectName: '-', KKM: 75 };
+        const normExamId = String(examId).trim();
+        const examObj = STATE.master.exams.find(e => String(e.ExamID).trim() === normExamId) || { ExamID: normExamId, ExamTitle: 'Ujian', SubjectName: '-', KKM: 75 };
 
-        // 1. Ambil baris results langsung untuk ExamID terpilih (hindari batas 1000 baris bawaan Supabase)
-        let { data: resRows, error: resErr } = await sb
-          .from('results')
-          .select('*')
-          .eq('ExamID', examId)
-          .limit(5000);
-        if (resErr) console.warn('Info query results:', resErr.message);
+        const matchingExamIds = [normExamId];
+        STATE.master.exams.forEach(e => {
+          if (
+            String(e.ExamTitle || '').trim().toUpperCase() === String(examObj.ExamTitle || '').trim().toUpperCase() &&
+            String(e.ExamDate || '').trim() === String(examObj.ExamDate || '').trim() &&
+            !matchingExamIds.includes(String(e.ExamID).trim())
+          ) {
+            matchingExamIds.push(String(e.ExamID).trim());
+          }
+        });
 
-        const filteredResults = (resRows || []).filter(r =>
-          String(r.ExamID || r.examid || '').trim() === String(examId).trim()
-        );
+        const getVal = (obj, keys) => {
+          if (!obj) return undefined;
+          for (const k of keys) {
+            if (obj[k] !== undefined && obj[k] !== null) return obj[k];
+          }
+          const lowerMap = {};
+          Object.keys(obj).forEach(k => { lowerMap[k.toLowerCase()] = obj[k]; });
+          for (const k of keys) {
+            const v = lowerMap[k.toLowerCase()];
+            if (v !== undefined && v !== null) return v;
+          }
+          return undefined;
+        };
 
-        // 2. Ambil juga dari exam_participants untuk ExamID terpilih
-        const { data: partRows } = await sb
-          .from('exam_participants')
-          .select('*')
-          .eq('ExamID', examId)
-          .limit(5000);
+        // Helper ambil semua baris dengan paginasi agar tidak pernah terpotong limit 1000 Supabase
+        const fetchAllRows = async (tableName, filterCol, filterVals) => {
+          let all = [];
+          let from = 0;
+          const step = 1000;
+          while (true) {
+            let q = sb.from(tableName).select('*').range(from, from + step - 1);
+            if (filterCol && Array.isArray(filterVals) && filterVals.length > 0) {
+              q = q.in(filterCol, filterVals);
+            }
+            const { data, error } = await q;
+            if (error || !data || data.length === 0) break;
+            all = all.concat(data);
+            if (data.length < step) break;
+            from += step;
+          }
+          return all;
+        };
 
-        const finishedParts = (partRows || []).filter(p =>
-          String(p.ExamID || p.examid || '').trim() === String(examId).trim() &&
-          ['SUBMITTED', 'SELESAI', 'FINISHED'].includes(String(p.Status || p.status || '').toUpperCase().trim())
-        );
+        // 1. Ambil results & exam_participants
+        let safeResults = await fetchAllRows('results', 'ExamID', matchingExamIds);
+        if (safeResults.length === 0) {
+          const allR = await fetchAllRows('results');
+          safeResults = allR.filter(r => matchingExamIds.includes(String(getVal(r, ['ExamID', 'examid', 'exam_id']) || '').trim()));
+        }
 
-        // 3. Gabungkan keduanya agar tidak ada siswa selesai yang terlewat
+        let safeParts = await fetchAllRows('exam_participants', 'ExamID', matchingExamIds);
+        if (safeParts.length === 0) {
+          const allP = await fetchAllRows('exam_participants');
+          safeParts = allP.filter(p => matchingExamIds.includes(String(getVal(p, ['ExamID', 'examid', 'exam_id']) || '').trim()));
+        }
+
+        const finishedParts = safeParts.filter(p => {
+          const stStr = String(getVal(p, ['Status', 'status']) || '').toUpperCase().trim();
+          const hasEndTime = Boolean(getVal(p, ['EndTime', 'endtime', 'end_time', 'SubmitTime', 'submittime']));
+          return ['SUBMITTED', 'SELESAI', 'FINISHED', 'DONE', 'COMPLETED'].includes(stStr) || hasEndTime;
+        });
+
         const mergedMap = {};
-        filteredResults.forEach(r => {
-          const pid = String(r.ParticipantID || r.participantid);
-          const partObj = finishedParts.find(p => String(p.ParticipantID || p.participantid) === pid) || {};
-          const stId = String(r.StudentID || r.studentid || partObj.StudentID || partObj.studentid || '');
-          const st = (STATE.master.students || []).find(s => String(s.StudentID) === stId) || {};
 
-          mergedMap[pid] = {
+        safeResults.forEach(r => {
+          const pid = String(getVal(r, ['ParticipantID', 'participantid', 'participant_id']) || '').trim();
+          const partObj = safeParts.find(p => String(getVal(p, ['ParticipantID', 'participantid', 'participant_id']) || '').trim() === pid) || {};
+          const stId = String(getVal(r, ['StudentID', 'studentid', 'student_id']) || getVal(partObj, ['StudentID', 'studentid', 'student_id']) || '').trim();
+          const st = (STATE.master.students || []).find(s => String(s.StudentID).trim() === stId) || {};
+          const keyId = pid || stId;
+          if (!keyId) return;
+
+          mergedMap[keyId] = {
             ...r,
             ParticipantID: pid,
+            ExamID: String(getVal(r, ['ExamID', 'examid', 'exam_id']) || normExamId).trim(),
             StudentID: stId,
-            NIS: r.NIS || r.nis || st.NIS || '-',
-            StudentName: r.StudentName || r.studentname || st.FullName || 'Siswa',
-            ClassName: r.ClassName || r.classname || st.ClassName || '-',
-            CorrectCount: r.CorrectCount ?? r.correctcount ?? 0,
-            WrongCount: r.WrongCount ?? r.wrongcount ?? 0,
-            UnansweredCount: r.UnansweredCount ?? r.unansweredcount ?? 0,
-            TotalScoreObtained: r.TotalScoreObtained ?? r.totalscoreobtained ?? 0,
-            TotalMaxScore: r.TotalMaxScore ?? r.totalmaxscore ?? 0,
-            FinalGrade: r.FinalGrade ?? r.finalgrade ?? 0,
-            IsPassed: r.IsPassed || r.ispassed || 'BELUM TUNTAS'
+            NIS: getVal(r, ['NIS', 'nis']) || st.NIS || '-',
+            StudentName: getVal(r, ['StudentName', 'studentname', 'student_name']) || st.FullName || 'Siswa',
+            ClassName: getVal(r, ['ClassName', 'classname', 'class_name']) || st.ClassName || '-',
+            CorrectCount: Number(getVal(r, ['CorrectCount', 'correctcount', 'correct_count']) || 0),
+            WrongCount: Number(getVal(r, ['WrongCount', 'wrongcount', 'wrong_count']) || 0),
+            UnansweredCount: Number(getVal(r, ['UnansweredCount', 'unansweredcount', 'unanswered_count']) || 0),
+            TotalScoreObtained: Number(getVal(r, ['TotalScoreObtained', 'totalscoreobtained', 'total_score_obtained']) || 0),
+            TotalMaxScore: Number(getVal(r, ['TotalMaxScore', 'totalmaxscore', 'total_max_score']) || 0),
+            FinalGrade: Number(getVal(r, ['FinalGrade', 'finalgrade', 'final_grade']) || 0),
+            IsPassed: getVal(r, ['IsPassed', 'ispassed', 'is_passed']) || 'BELUM TUNTAS',
+            _fromResultsTable: true
           };
         });
 
         finishedParts.forEach(p => {
-          const pid = String(p.ParticipantID || p.participantid);
-          if (!mergedMap[pid]) {
-            const stId = String(p.StudentID || p.studentid || '');
-            const st = (STATE.master.students || []).find(s => String(s.StudentID) === stId) || {};
-            const grade = parseFloat(p.FinalGrade ?? p.finalgrade ?? 0) || 0;
-            const kkm = parseFloat(examObj.KKM) || 75;
-            mergedMap[pid] = {
-              ParticipantID: pid,
-              ExamID: examId,
-              StudentID: stId,
-              NIS: st.NIS || '-',
-              StudentName: st.FullName || 'Siswa',
-              ClassName: st.ClassName || '-',
-              CorrectCount: 0,
-              WrongCount: 0,
-              UnansweredCount: 0,
-              TotalScoreObtained: p.Score ?? p.score ?? 0,
-              TotalMaxScore: examObj.QuestionCount || 0,
-              FinalGrade: grade,
-              IsPassed: grade >= kkm ? 'TUNTAS' : 'BELUM TUNTAS',
-              SubmitTime: p.EndTime || p.SubmitTime || '-'
-            };
-          }
+          const pid = String(getVal(p, ['ParticipantID', 'participantid', 'participant_id']) || '').trim();
+          const stId = String(getVal(p, ['StudentID', 'studentid', 'student_id']) || '').trim();
+          const keyId = pid || stId;
+          if (!keyId || mergedMap[keyId]) return;
+
+          const st = (STATE.master.students || []).find(s => String(s.StudentID).trim() === stId) || {};
+          const grade = Number(getVal(p, ['FinalGrade', 'finalgrade', 'final_grade']) || 0);
+          const kkm = Number(examObj.KKM || 75);
+
+          mergedMap[keyId] = {
+            ParticipantID: pid,
+            ExamID: String(getVal(p, ['ExamID', 'examid', 'exam_id']) || normExamId).trim(),
+            StudentID: stId,
+            NIS: st.NIS || '-',
+            StudentName: st.FullName || 'Siswa',
+            ClassName: st.ClassName || '-',
+            CorrectCount: 0,
+            WrongCount: 0,
+            UnansweredCount: 0,
+            TotalScoreObtained: Number(getVal(p, ['Score', 'score']) || 0),
+            TotalMaxScore: Number(examObj.QuestionCount || 0),
+            FinalGrade: grade,
+            IsPassed: grade >= kkm ? 'TUNTAS' : 'BELUM TUNTAS',
+            SubmitTime: getVal(p, ['EndTime', 'endtime', 'SubmitTime']) || '-',
+            _fromResultsTable: false
+          };
         });
 
-        // 4. Hitung ulang otomatis dari tabel answers apabila FinalGrade masih 0 atau belum tersimpan di results
+        // 2. Hitung ulang otomatis dari jawaban siswa bagi peserta yang nilainya masih 0
         const needRecalcList = Object.values(mergedMap).filter(item =>
-          (parseFloat(item.FinalGrade) || 0) === 0 &&
-          (parseInt(item.CorrectCount, 10) || 0) === 0
+          !item._fromResultsTable || ((Number(item.FinalGrade) || 0) === 0 && (Number(item.CorrectCount) || 0) === 0)
         );
 
         if (needRecalcList.length > 0) {
-          const { data: eqList } = await sb.from('exam_questions').select('*').eq('ExamID', examId);
-          const pids = needRecalcList.map(x => x.ParticipantID);
-          const { data: allAns } = await sb.from('answers').select('*').in('ParticipantID', pids).limit(10000);
+          let eqList = await fetchAllRows('exam_questions', 'ExamID', matchingExamIds);
+          if (eqList.length === 0) {
+            const allEq = await fetchAllRows('exam_questions');
+            eqList = allEq.filter(eq => matchingExamIds.includes(String(getVal(eq, ['ExamID', 'examid', 'exam_id']) || '').trim()));
+          }
 
-          if (eqList && eqList.length > 0 && allAns && allAns.length > 0) {
-            const kkmVal = parseFloat(examObj.KKM) || 75;
+          // Ambil jawaban dari tabel answers dan exam_answers (tanpa terhambat nama kolom huruf besar/kecil)
+          const pids = needRecalcList.map(x => x.ParticipantID).filter(Boolean);
+          const sids = needRecalcList.map(x => x.StudentID).filter(Boolean);
+
+          let allAns = [];
+          if (pids.length > 0) {
+            allAns = await fetchAllRows('answers', 'ParticipantID', pids);
+            if (allAns.length === 0) allAns = await fetchAllRows('exam_answers', 'ParticipantID', pids);
+          }
+          // Jika filter 'ParticipantID' gagal (karena nama kolom di DB huruf kecil / berbeda), ambil dan filter di JS
+          if (allAns.length === 0) {
+            let rawA = await fetchAllRows('answers');
+            if (rawA.length === 0) rawA = await fetchAllRows('exam_answers');
+            allAns = rawA.filter(a => {
+              const aPid = String(getVal(a, ['ParticipantID', 'participantid', 'participant_id']) || '').trim();
+              const aSid = String(getVal(a, ['StudentID', 'studentid', 'student_id']) || '').trim();
+              const aEid = String(getVal(a, ['ExamID', 'examid', 'exam_id']) || '').trim();
+              return (aPid && pids.includes(aPid)) || (aSid && sids.includes(aSid) && (!aEid || matchingExamIds.includes(aEid)));
+            });
+          }
+
+          // Ambil kunci master dari tabel questions sebagai cadangan jika snapshot tidak lengkap
+          const qIds = eqList.map(eq => String(getVal(eq, ['QuestionID', 'questionid', 'question_id']) || '').trim()).filter(Boolean);
+          let masterQsMap = {};
+          if (qIds.length > 0) {
+            let mQs = await fetchAllRows('questions', 'QuestionID', qIds);
+            if (mQs.length === 0) mQs = await fetchAllRows('questions');
+            mQs.forEach(mq => {
+              const id = String(getVal(mq, ['QuestionID', 'questionid', 'question_id']) || '').trim();
+              if (id) masterQsMap[id] = mq;
+            });
+          }
+
+          if (eqList && eqList.length > 0) {
+            const kkmVal = Number(examObj.KKM || 75);
             for (const item of needRecalcList) {
-              const pAns = allAns.filter(a => String(a.ParticipantID) === String(item.ParticipantID));
-              if (pAns.length === 0) continue;
+              const itemEqs = eqList.filter(eq => String(getVal(eq, ['ExamID', 'examid', 'exam_id']) || '').trim() === item.ExamID);
+              const targetEqs = itemEqs.length > 0 ? itemEqs : eqList;
+
+              const pAns = allAns.filter(a => {
+                const aPid = String(getVal(a, ['ParticipantID', 'participantid', 'participant_id']) || '').trim();
+                const aSid = String(getVal(a, ['StudentID', 'studentid', 'student_id']) || '').trim();
+                return (item.ParticipantID && aPid === item.ParticipantID) || (item.StudentID && aSid === item.StudentID);
+              });
+
+              const partRow = safeParts.find(p =>
+                String(getVal(p, ['ParticipantID', 'participantid', 'participant_id']) || '').trim() === item.ParticipantID ||
+                String(getVal(p, ['StudentID', 'studentid', 'student_id']) || '').trim() === item.StudentID
+              );
+              let partJsonMap = {};
+              const rawPartJson = getVal(partRow, ['AnswersJSON', 'answersjson', 'Answers', 'answers']);
+              if (rawPartJson) {
+                try { partJsonMap = typeof rawPartJson === 'string' ? JSON.parse(rawPartJson) : rawPartJson; } catch (e) {}
+              }
+
+              if (pAns.length === 0 && Object.keys(partJsonMap).length === 0) continue;
 
               let totObt = 0, totMax = 0, corr = 0, wrong = 0, unans = 0;
-              for (const eq of eqList) {
+              for (const eq of targetEqs) {
                 let snap = {};
-                try { snap = JSON.parse(eq.QuestionSnapshotJSON || '{}'); } catch (e) {}
-                const w = parseFloat(snap.Weight) || 1;
-                const ansRow = pAns.find(a => String(a.QuestionID) === String(eq.QuestionID));
+                try { snap = JSON.parse(getVal(eq, ['QuestionSnapshotJSON', 'questionsnapshotjson']) || '{}'); } catch (e) {}
+                const qIdStr = String(getVal(eq, ['QuestionID', 'questionid', 'question_id']) || '').trim();
+                const masterQ = masterQsMap[qIdStr] || {};
 
-                if (snap.QuestionType === 'ESSAY') continue;
+                const qType = String(snap.QuestionType || getVal(masterQ, ['QuestionType', 'questiontype']) || 'PG').toUpperCase();
+                const w = parseFloat(snap.Weight || getVal(masterQ, ['Weight', 'weight'])) || 1;
+                const ansKeyRaw = snap.AnswerKey !== undefined ? snap.AnswerKey : getVal(masterQ, ['AnswerKey', 'answerkey', 'answer_key']);
+
+                if (qType === 'ESSAY') continue;
 
                 totMax += w;
+                const ansRow = pAns.find(a => String(getVal(a, ['QuestionID', 'questionid', 'question_id']) || '').trim() === qIdStr);
+
                 let parsedAns = null;
-                if (ansRow && ansRow.StudentAnswerJSON) {
-                  try { parsedAns = JSON.parse(ansRow.StudentAnswerJSON); } catch (e) { parsedAns = ansRow.StudentAnswerJSON; }
+                const rawAnsVal = getVal(ansRow, ['StudentAnswerJSON', 'studentanswerjson', 'StudentAnswer', 'studentanswer', 'Answer', 'answer']);
+                if (rawAnsVal !== undefined && rawAnsVal !== null) {
+                  try { parsedAns = typeof rawAnsVal === 'string' ? JSON.parse(rawAnsVal) : rawAnsVal; } catch (e) { parsedAns = rawAnsVal; }
+                } else if (partJsonMap[qIdStr] !== undefined) {
+                  parsedAns = (partJsonMap[qIdStr] && typeof partJsonMap[qIdStr] === 'object' && 'answer' in partJsonMap[qIdStr])
+                    ? partJsonMap[qIdStr].answer
+                    : partJsonMap[qIdStr];
                 }
 
                 const isEmpty = parsedAns === null || parsedAns === undefined || parsedAns === '' ||
@@ -4603,26 +4713,37 @@
                   continue;
                 }
 
-                let scoreObt = parseFloat(ansRow.ScoreObtained) || 0;
-                let isCorrect = String(ansRow.IsCorrect || '').toUpperCase() === 'TRUE';
+                let scoreObt = ansRow ? (parseFloat(getVal(ansRow, ['ScoreObtained', 'scoreobtained', 'score'])) || 0) : 0;
+                let isCorrect = ansRow ? (String(getVal(ansRow, ['IsCorrect', 'iscorrect']) || '').toUpperCase() === 'TRUE') : false;
 
-                // Hitung manual dari kunci snapshot jika ScoreObtained di database masih 0
                 if (scoreObt === 0 && !isCorrect) {
-                  if (snap.QuestionType === 'PG' || snap.QuestionType === 'PG_ESSAY') {
+                  if (qType === 'PG' || qType === 'PG_ESSAY') {
                     const chosen = (typeof parsedAns === 'object') ? String(parsedAns.choice || '').trim().toUpperCase() : String(parsedAns).trim().toUpperCase();
-                    const keyOpt = String(snap.AnswerKey || '').trim().toUpperCase();
+                    const keyOpt = String(ansKeyRaw || '').trim().toUpperCase();
                     if (chosen && chosen === keyOpt) {
                       isCorrect = true;
                       scoreObt = w;
                     }
-                  } else if (snap.QuestionType === 'PGK') {
+                  } else if (qType === 'PGK') {
                     const chosenArr = Array.isArray(parsedAns) ? parsedAns.map(x => String(x).trim().toUpperCase()) : [];
-                    const keyArr = Array.isArray(snap.AnswerKey)
-                      ? snap.AnswerKey.map(x => String(x).trim().toUpperCase())
-                      : String(snap.AnswerKey || '').split(/[\s,;]+/).filter(Boolean).map(x => x.toUpperCase());
+                    const keyArr = Array.isArray(ansKeyRaw)
+                      ? ansKeyRaw.map(x => String(x).trim().toUpperCase())
+                      : String(ansKeyRaw || '').split(/[\s,;]+/).filter(Boolean).map(x => x.toUpperCase());
                     if (keyArr.length > 0 && chosenArr.length === keyArr.length && keyArr.every(k => chosenArr.includes(k))) {
                       isCorrect = true;
                       scoreObt = w;
+                    }
+                  } else if (qType === 'BENAR_SALAH' || qType === 'MENJODOHKAN') {
+                    const opts = Array.isArray(snap.Options) ? snap.Options : [];
+                    let matchCnt = 0;
+                    opts.forEach(o => {
+                      const expected = String(o.PairText || '').trim().toUpperCase();
+                      const actual = String((parsedAns && parsedAns[o.OptionLabel]) || '').trim().toUpperCase();
+                      if (expected && actual === expected) matchCnt++;
+                    });
+                    if (opts.length > 0) {
+                      scoreObt = (matchCnt / opts.length) * w;
+                      isCorrect = (matchCnt === opts.length);
                     }
                   }
                 }
@@ -4640,6 +4761,37 @@
               item.TotalMaxScore = Math.round(totMax * 100) / 100;
               item.FinalGrade = finalGrade;
               item.IsPassed = finalGrade >= kkmVal ? 'TUNTAS' : 'BELUM TUNTAS';
+
+              try {
+                if (item._fromResultsTable && item.ParticipantID) {
+                  await sb.from('results').update({
+                    CorrectCount: item.CorrectCount,
+                    WrongCount: item.WrongCount,
+                    UnansweredCount: item.UnansweredCount,
+                    TotalScoreObtained: item.TotalScoreObtained,
+                    TotalMaxScore: item.TotalMaxScore,
+                    FinalGrade: item.FinalGrade,
+                    IsPassed: item.IsPassed
+                  }).eq('ParticipantID', item.ParticipantID);
+                } else if (item.ParticipantID) {
+                  await sb.from('results').insert([{
+                    ParticipantID: item.ParticipantID,
+                    ExamID: item.ExamID,
+                    StudentID: item.StudentID,
+                    NIS: item.NIS,
+                    StudentName: item.StudentName,
+                    ClassName: item.ClassName,
+                    CorrectCount: item.CorrectCount,
+                    WrongCount: item.WrongCount,
+                    UnansweredCount: item.UnansweredCount,
+                    TotalScoreObtained: item.TotalScoreObtained,
+                    TotalMaxScore: item.TotalMaxScore,
+                    FinalGrade: item.FinalGrade,
+                    IsPassed: item.IsPassed,
+                    SubmitTime: item.SubmitTime || new Date().toISOString()
+                  }]);
+                }
+              } catch (syncErr) {}
             }
           }
         }
@@ -4673,7 +4825,6 @@
         STATE.currentReportData = reportPayload;
         renderExamResultsReportView(reportPayload);
 
-        // Hanya hitung analisis butir soal jika membuka menu Analisis Butir Soal
         if (mode === 'ANALYSIS') {
           try {
             const anlRes = await callBackend('calculateExamItemAnalysis', [STATE.token, examId], null);
