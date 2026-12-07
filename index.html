@@ -4487,16 +4487,25 @@
         const sb = getSupabaseClient();
         const examObj = STATE.master.exams.find(e => String(e.ExamID) === String(examId)) || { ExamID: examId, ExamTitle: 'Ujian', SubjectName: '-', KKM: 75 };
 
-        // 1. Ambil semua baris results tanpa filter .eq() yang sensitif huruf besar/kecil
-        const { data: resRows, error: resErr } = await sb.from('results').select('*');
+        // 1. Ambil baris results langsung untuk ExamID terpilih (hindari batas 1000 baris bawaan Supabase)
+        let { data: resRows, error: resErr } = await sb
+          .from('results')
+          .select('*')
+          .eq('ExamID', examId)
+          .limit(5000);
         if (resErr) console.warn('Info query results:', resErr.message);
 
         const filteredResults = (resRows || []).filter(r =>
           String(r.ExamID || r.examid || '').trim() === String(examId).trim()
         );
 
-        // 2. Ambil juga dari exam_participants untuk siswa yang statusnya sudah selesai
-        const { data: partRows } = await sb.from('exam_participants').select('*');
+        // 2. Ambil juga dari exam_participants untuk ExamID terpilih
+        const { data: partRows } = await sb
+          .from('exam_participants')
+          .select('*')
+          .eq('ExamID', examId)
+          .limit(5000);
+
         const finishedParts = (partRows || []).filter(p =>
           String(p.ExamID || p.examid || '').trim() === String(examId).trim() &&
           ['SUBMITTED', 'SELESAI', 'FINISHED'].includes(String(p.Status || p.status || '').toUpperCase().trim())
@@ -4574,58 +4583,6 @@
           }
         };
 
-function renderExamResultsReportView(data) {
-          document.getElementById('reportContentContainer').classList.remove('hidden');
-          const st = data.summaryStats;
-          const ex = data.exam;
-
-          document.getElementById('printLogoResults').src = STATE.settings.SCHOOL_LOGO || '';
-          document.getElementById('printSchoolNameResults').textContent = STATE.settings.SCHOOL_NAME || '';
-          document.getElementById('printSchoolAddressResults').textContent = STATE.settings.SCHOOL_ADDRESS || '';
-          document.getElementById('printExamTitleResults').textContent =
-            `LAPORAN HASIL UJIAN: ${ex.ExamTitle} | MATA PELAJARAN: ${ex.SubjectName} | KKM: ${ex.KKM || 75}`;
-
-          document.getElementById('repTotalParticipants').textContent = st.totalParticipants;
-          document.getElementById('repAvgGrade').textContent = st.averageGrade;
-          document.getElementById('repMaxMinGrade').textContent = `${st.highestGrade} / ${st.lowestGrade}`;
-          document.getElementById('repPassRate').textContent = `${st.passPercentage}%`;
-          document.getElementById('repPassDetailText').textContent = `Tuntas: ${st.passedCount} | Belum: ${st.failedCount}`;
-
-          const tbody = document.getElementById('resultsReportTableBody');
-          const list = data.participantResults || [];
-          if (list.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="11" style="text-align:center; padding:24px;">Belum ada siswa yang mengumpulkan ujian pada jadwal ini.</td></tr>';
-            return;
-          }
-
-          tbody.innerHTML = list.map((r, idx) => {
-            const isTuntas = (parseFloat(r.FinalGrade) || 0) >= (parseFloat(ex.KKM) || 75) || String(r.IsPassed).toUpperCase() === 'TUNTAS';
-            return `
-              <tr>
-                <td><strong>#${idx + 1}</strong></td>
-                <td>${escapeHtml(r.NIS)}</td>
-                <td><strong>${escapeHtml(r.StudentName)}</strong></td>
-                <td>${escapeHtml(r.ClassName)}</td>
-                <td style="color:var(--success); font-weight:700;">${r.CorrectCount || 0}</td>
-                <td style="color:var(--danger); font-weight:700;">${r.WrongCount || 0}</td>
-                <td>${r.UnansweredCount || 0}</td>
-                <td>${r.TotalScoreObtained || 0} / ${r.TotalMaxScore || 0}</td>
-                <td><span class="badge badge-blue" style="font-size:13.5px;">${r.FinalGrade || 0}</span></td>
-                <td>
-                  <span class="badge ${isTuntas ? 'badge-green' : 'badge-red'}">${isTuntas ? 'TUNTAS' : 'BELUM TUNTAS'}</span>
-                </td>
-                <td class="no-print">
-                  <button class="btn btn-primary btn-sm" onclick="openParticipantDetailModal('${r.ParticipantID}')">
-                    <i class="fa-solid fa-pen-to-square"></i> Detail & Koreksi Essay
-                  </button>
-                </td>
-              </tr>
-            `;
-          }).join('');
-        }
-
-        STATE.currentReportData = reportPayload;
-        renderExamResultsReportView(reportPayload);
         STATE.currentReportData = reportPayload;
         renderExamResultsReportView(reportPayload);
 
@@ -6091,7 +6048,70 @@ function renderExamResultsReportView(data) {
       document.getElementById('printPreviewWrapper').classList.remove('hidden');
     }
 
-function renderExamResultsReportView(data) {
+
+    function exportResultsToExcel() {
+      const data = STATE.currentReportData;
+      if (!data || !data.participantResults || data.participantResults.length === 0) {
+        showToast('Tampilkan laporan hasil ujian terlebih dahulu sebelum mengekspor ke Excel.', 'warning');
+        return;
+      }
+      const rows = data.participantResults.map((r, idx) => ({
+        Peringkat: idx + 1,
+        NIS: r.NIS,
+        Nama_Siswa: r.StudentName,
+        Kelas: r.ClassName,
+        Benar: r.CorrectCount || 0,
+        Salah: r.WrongCount || 0,
+        Kosong: r.UnansweredCount || 0,
+        Skor_Perolehan: r.TotalScoreObtained || 0,
+        Skor_Maksimal: r.TotalMaxScore || 0,
+        Nilai_Akhir: r.FinalGrade || 0,
+        Status: r.IsPassed || 'BELUM TUNTAS'
+      }));
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Laporan_Hasil_Ujian');
+      XLSX.writeFile(wb, 'Laporan_Hasil_' + (data.exam.ExamTitle || 'Ujian').replace(/\s+/g, '_') + '.xlsx');
+    }
+
+    async function openParticipantDetailModal(participantId) {
+      const res = await callBackend('getParticipantResultDetail', [STATE.token, participantId], 'Memuat rincian jawaban peserta...');
+      if (!res || !res.success) {
+        showToast((res && res.message) || 'Gagal memuat rincian jawaban.', 'error');
+        return;
+      }
+      const items = res.details || res.answers || [];
+      const body = items.length === 0
+        ? '<div style="text-align:center; padding:20px;">Belum ada rincian jawaban tersimpan.</div>'
+        : `<div class="table-responsive" style="max-height:65vh;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>No</th>
+                  <th>Pertanyaan</th>
+                  <th>Jawaban Siswa</th>
+                  <th>Kunci</th>
+                  <th>Skor</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${items.map((it, idx) => `
+                  <tr>
+                    <td><strong>#${idx + 1}</strong></td>
+                    <td>${formatRichText(it.QuestionText || '')}</td>
+                    <td>${escapeHtml(typeof it.StudentAnswer === 'object' ? JSON.stringify(it.StudentAnswer) : String(it.StudentAnswer || '-'))}</td>
+                    <td><span class="badge badge-green">${escapeHtml(String(it.CorrectAnswer || it.AnswerKey || '-'))}</span></td>
+                    <td><strong>${it.ScoreObtained ?? 0}</strong> / ${it.MaxScore ?? 0}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>`;
+      openUniversalModal('Rincian Jawaban Peserta', body, `<button class="btn btn-primary" onclick="closeUniversalModal()">Tutup</button>`, true);
+      renderMathJax(document.getElementById('universalModalBody'));
+    }
+
+    function renderExamResultsReportView(data) {
       document.getElementById('reportContentContainer').classList.remove('hidden');
       const st = data.summaryStats;
       const ex = data.exam;
