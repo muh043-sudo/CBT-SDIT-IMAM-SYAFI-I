@@ -790,6 +790,31 @@
         display: none !important;
       }
     }
+
+    /* ================= TABEL DATA & PERBANDINGAN DI DALAM SOAL ================= */
+    .q-inline-table {
+      width: 100%;
+      max-width: 100%;
+      border-collapse: collapse;
+      margin: 12px 0;
+      font-size: 13.5px;
+      background: #ffffff;
+    }
+    .q-inline-table th,
+    .q-inline-table td {
+      border: 1.5px solid #94a3b8;
+      padding: 8px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .q-inline-table th {
+      background-color: #f1f5f9;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .q-inline-table tr:nth-child(even) td {
+      background-color: #f8fafc;
+    }
   </style>
 </head>
 <body>
@@ -1954,20 +1979,29 @@
     }
 
     /**
-     * Format teks soal dengan dukungan tag aman (<b>, <i>, <u>, <br>, <ul>, <ol>, <li>)
+     * Format teks soal dengan dukungan tag aman (<b>, <i>, <u>, <br>, <ul>, <ol>, <li>, <table>)
      */
     function formatRichText(str) {
       if (!str) return '';
       let escaped = escapeHtml(str);
       escaped = escaped
-        .replace(/&lt;b&gt;(.*?)&lt;\/b&gt;/gi, '<b>$1</b>')
-        .replace(/&lt;strong&gt;(.*?)&lt;\/strong&gt;/gi, '<strong>$1</strong>')
-        .replace(/&lt;i&gt;(.*?)&lt;\/i&gt;/gi, '<i>$1</i>')
-        .replace(/&lt;u&gt;(.*?)&lt;\/u&gt;/gi, '<u>$1</u>')
+        .replace(/&lt;b&gt;([\s\S]*?)&lt;\/b&gt;/gi, '<b>$1</b>')
+        .replace(/&lt;strong&gt;([\s\S]*?)&lt;\/strong&gt;/gi, '<strong>$1</strong>')
+        .replace(/&lt;i&gt;([\s\S]*?)&lt;\/i&gt;/gi, '<i>$1</i>')
+        .replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/gi, '<u>$1</u>')
         .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
-        .replace(/&lt;ul&gt;([\s\S]*?)&lt;\/ul&gt;/gi, '<ul style="padding-left:20px;">$1</ul>')
-        .replace(/&lt;ol&gt;([\s\S]*?)&lt;\/ol&gt;/gi, '<ol style="padding-left:20px;">$1</ol>')
-        .replace(/&lt;li&gt;([\s\S]*?)&lt;\/li&gt;/gi, '<li>$1</li>');
+        .replace(/&lt;ul&gt;([\s\S]*?)&lt;\/ul&gt;/gi, '<ul style="padding-left:20px; margin:6px 0;">$1</ul>')
+        .replace(/&lt;ol&gt;([\s\S]*?)&lt;\/ol&gt;/gi, '<ol style="padding-left:20px; margin:6px 0;">$1</ol>')
+        .replace(/&lt;li&gt;([\s\S]*?)&lt;\/li&gt;/gi, '<li>$1</li>')
+        .replace(/&lt;table(?:\s+[^&]*)?&gt;([\s\S]*?)&lt;\/table&gt;/gi, (match, inner) => {
+          const cleanInner = inner.replace(/\r?\n/g, '');
+          return `<div style="overflow-x:auto;"><table class="q-inline-table">${cleanInner}</table></div>`;
+        })
+        .replace(/&lt;thead&gt;([\s\S]*?)&lt;\/thead&gt;/gi, '<thead>$1</thead>')
+        .replace(/&lt;tbody&gt;([\s\S]*?)&lt;\/tbody&gt;/gi, '<tbody>$1</tbody>')
+        .replace(/&lt;tr&gt;([\s\S]*?)&lt;\/tr&gt;/gi, '<tr>$1</tr>')
+        .replace(/&lt;th(?:\s+[^&]*)?&gt;([\s\S]*?)&lt;\/th&gt;/gi, '<th>$1</th>')
+        .replace(/&lt;td(?:\s+[^&]*)?&gt;([\s\S]*?)&lt;\/td&gt;/gi, '<td>$1</td>');
       return escaped;
     }
 
@@ -2067,47 +2101,86 @@
       return await uploadBinaryToSupabaseStorage(bytes, mimeType, prefix);
     }
 
-    /* --- GENERATOR TEMPLATE WORD (.DOCX) CLIENT-SIDE (JSZIP) --- */
+    /* --- GENERATOR TEMPLATE WORD (.DOCX) CLIENT-SIDE DENGAN DUKUNGAN TABEL ASLI WORD --- */
     async function generateOfficialWordTemplateClient() {
-      const lines = [
-        'TEMPLATE RESMI IMPOR SOAL CBT PRO (MENDUKUNG GAMBAR & MATH EQUATION)',
-        'Petunjuk Penggunaan:',
-        '1. Pisahkan setiap nomor soal dengan penanda [SOAL].',
-        '2. Sisipkan gambar langsung di bawah baris soal atau opsi jawaban.',
-        '3. Anda dapat menulis rumus menggunakan Equation bawaan Word atau LaTeX.',
-        '4. Untuk jenis PG+ESSAY, opsi PG dinilai otomatis dan uraian alasan dikoreksi manual oleh guru.',
-        '--------------------------------------------------------------------------------',
-        '[SOAL]', 'NO: 1', 'JENIS: PG', 'BOBOT: 2', 'KESULITAN: Mudah',
-        'SOAL: Zat hijau daun yang berfungsi menyerap cahaya matahari pada proses fotosintesis disebut...',
-        'A. Stomata', 'B. Klorofil', 'C. Kambium', 'D. Xilem', 'KUNCI: B',
-        'PEMBAHASAN: Klorofil adalah pigmen hijau penyerap energi cahaya.', '',
-        '[SOAL]', 'NO: 2', 'JENIS: PGK', 'BOBOT: 3', 'KESULITAN: Sedang',
-        'SOAL: Manakah yang termasuk perangkat keluaran (Output Device)? (Pilih lebih dari satu)',
-        'A. Monitor', 'B. Speaker', 'C. Keyboard', 'D. Printer', 'KUNCI: A, B, D',
-        'PEMBAHASAN: Monitor, Speaker, dan Printer menghasilkan keluaran.', '',
-        '[SOAL]', 'NO: 3', 'JENIS: MENJODOHKAN', 'BOBOT: 4', 'KESULITAN: Sedang',
-        'SOAL: Pasangkan besaran pokok berikut dengan satuan SI yang tepat!',
-        'PASANGAN_1: Panjang => Meter (m)', 'PASANGAN_2: Massa => Kilogram (kg)', 'PASANGAN_3: Suhu => Kelvin (K)',
-        'PEMBAHASAN: Satuan SI standar.', '',
-        '[SOAL]', 'NO: 4', 'JENIS: BENAR_SALAH', 'BOBOT: 3', 'KESULITAN: Sukar',
-        'SOAL: Tentukan apakah pernyataan berikut BENAR atau SALAH!',
-        'PERNYATAAN_1: Bumi mengelilingi matahari dalam ~365,25 hari. => BENAR',
-        'PERNYATAAN_2: Planet terdekat dari matahari adalah Venus. => SALAH',
-        'PEMBAHASAN: Planet terdekat adalah Merkurius.', '',
-        '[SOAL]', 'NO: 5', 'JENIS: ESSAY', 'BOBOT: 10', 'KESULITAN: Sedang',
-        'SOAL: Jelaskan perbedaan besaran pokok dan besaran turunan beserta contohnya!',
-        'PEMBAHASAN: Koreksi manual oleh guru.', '',
-        '[SOAL]', 'NO: 6', 'JENIS: PG+ESSAY', 'BOBOT: 5', 'KESULITAN: Sukar',
-        'SOAL: Sebuah benda bermassa 2 kg bergerak dengan kecepatan 4 m/s. Berapakah energi kinetiknya? Tuliskan alasan/langkah perhitungannya!',
-        'A. 8 Joule', 'B. 16 Joule', 'C. 32 Joule', 'D. 64 Joule', 'KUNCI: B',
-        'PEMBAHASAN: Ek = 1/2 * m * v^2 = 1/2 * 2 * 4^2 = 16 Joule. (Opsi PG dinilai otomatis, uraian alasan dikoreksi manual).'
+      const escXml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      const pXml = (txt, bold = false) => `<w:p><w:r>${bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escXml(txt)}</w:t></w:r></w:p>`;
+      const tblXml = (rows) => {
+        const trs = rows.map((r, rIdx) => {
+          const tcs = r.map(cell => `
+            <w:tc>
+              <w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${rIdx === 0 ? '<w:shd w:val="clear" w:color="auto" w:fill="E2E8F0"/>' : ''}</w:tcPr>
+              <w:p><w:r>${rIdx === 0 ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escXml(cell)}</w:t></w:r></w:p>
+            </w:tc>`).join('');
+          return `<w:tr>${tcs}</w:tr>`;
+        }).join('');
+        return `<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="6" w:space="0" w:color="334155"/><w:left w:val="single" w:sz="6" w:space="0" w:color="334155"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="334155"/><w:right w:val="single" w:sz="6" w:space="0" w:color="334155"/><w:insideH w:val="single" w:sz="6" w:space="0" w:color="334155"/><w:insideV w:val="single" w:sz="6" w:space="0" w:color="334155"/></w:tblBorders></w:tblPr>${trs}</w:tbl>`;
+      };
+
+      const blocks = [
+        pXml('TEMPLATE RESMI IMPOR SOAL CBT PRO (MENDUKUNG TABEL, GAMBAR & MATH EQUATION)', true),
+        pXml('Petunjuk Penggunaan:'),
+        pXml('1. Pisahkan setiap nomor soal dengan penanda [SOAL].'),
+        pXml('2. Anda dapat menyisipkan TABEL WORD langsung di bawah SOAL: untuk data/perbandingan.'),
+        pXml('3. Untuk soal MENJODOHKAN dan BENAR_SALAH, gunakan pemisah tanda panah ( => ) antara pernyataan dan jawaban.'),
+        pXml('4. Untuk jenis PG+ESSAY, opsi PG dinilai otomatis dan uraian alasan dikoreksi manual oleh guru.'),
+        pXml('--------------------------------------------------------------------------------'),
+
+        pXml('[SOAL]', true), pXml('NO: 1'), pXml('JENIS: PG'), pXml('BOBOT: 2'), pXml('KESULITAN: Mudah'),
+        pXml('SOAL: Perhatikan tabel perbandingan ciri-ciri sel tumbuhan dan sel hewan berikut ini!'),
+        tblXml([
+          ['No', 'Organel / Bagian Sel', 'Sel Tumbuhan', 'Sel Hewan'],
+          ['1', 'Dinding Sel', 'Ada (tersusun dari selulosa)', 'Tidak Ada'],
+          ['2', 'Kloroplas', 'Ada', 'Tidak Ada'],
+          ['3', 'Sentriol', 'Tidak Ada', 'Ada']
+        ]),
+        pXml('Berdasarkan tabel perbandingan di atas, bagian yang hanya dimiliki oleh sel tumbuhan adalah...'),
+        pXml('A. Sentriol dan Dinding Sel'),
+        pXml('B. Dinding Sel dan Kloroplas'),
+        pXml('C. Kloroplas dan Sentriol'),
+        pXml('D. Membran Sel dan Sentriol'),
+        pXml('KUNCI: B'),
+        pXml('PEMBAHASAN: Sesuai tabel perbandingan, Dinding Sel dan Kloroplas hanya terdapat pada sel tumbuhan.'),
+        pXml(''),
+
+        pXml('[SOAL]', true), pXml('NO: 2'), pXml('JENIS: PGK'), pXml('BOBOT: 3'), pXml('KESULITAN: Sedang'),
+        pXml('SOAL: Manakah yang termasuk perangkat keluaran (Output Device)? (Pilih lebih dari satu)'),
+        pXml('A. Monitor'), pXml('B. Speaker'), pXml('C. Keyboard'), pXml('D. Printer'),
+        pXml('KUNCI: A, B, D'),
+        pXml('PEMBAHASAN: Monitor, Speaker, dan Printer menghasilkan keluaran.'),
+        pXml(''),
+
+        pXml('[SOAL]', true), pXml('NO: 3'), pXml('JENIS: MENJODOHKAN'), pXml('BOBOT: 4'), pXml('KESULITAN: Sedang'),
+        pXml('SOAL: Pasangkan besaran pokok berikut dengan satuan SI yang tepat!'),
+        pXml('PASANGAN_1: Panjang => Meter (m)'),
+        pXml('PASANGAN_2: Massa => Kilogram (kg)'),
+        pXml('PASANGAN_3: Suhu => Kelvin (K)'),
+        pXml('PEMBAHASAN: Satuan SI standar.'),
+        pXml(''),
+
+        pXml('[SOAL]', true), pXml('NO: 4'), pXml('JENIS: BENAR_SALAH'), pXml('BOBOT: 3'), pXml('KESULITAN: Sukar'),
+        pXml('SOAL: Tentukan apakah pernyataan berikut BENAR atau SALAH!'),
+        pXml('PERNYATAAN_1: Bumi mengelilingi matahari dalam ~365,25 hari. => BENAR'),
+        pXml('PERNYATAAN_2: Planet terdekat dari matahari adalah Venus. => SALAH'),
+        pXml('PEMBAHASAN: Planet terdekat adalah Merkurius.'),
+        pXml(''),
+
+        pXml('[SOAL]', true), pXml('NO: 5'), pXml('JENIS: ESSAY'), pXml('BOBOT: 10'), pXml('KESULITAN: Sedang'),
+        pXml('SOAL: Jelaskan perbedaan besaran pokok dan besaran turunan beserta contohnya!'),
+        pXml('PEMBAHASAN: Koreksi manual oleh guru.'),
+        pXml(''),
+
+        pXml('[SOAL]', true), pXml('NO: 6'), pXml('JENIS: PG+ESSAY'), pXml('BOBOT: 5'), pXml('KESULITAN: Sukar'),
+        pXml('SOAL: Sebuah benda bermassa 2 kg bergerak dengan kecepatan 4 m/s. Berapakah energi kinetiknya? Tuliskan alasan/langkah perhitungannya!'),
+        pXml('A. 8 Joule'), pXml('B. 16 Joule'), pXml('C. 32 Joule'), pXml('D. 64 Joule'),
+        pXml('KUNCI: B'),
+        pXml('PEMBAHASAN: Ek = 1/2 * m * v^2 = 1/2 * 2 * 4^2 = 16 Joule.')
       ];
-      const escXml = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-      const bodyXml = lines.map(l => `<w:p><w:r><w:t xml:space="preserve">${escXml(l)}</w:t></w:r></w:p>`).join('');
+
       const zip = new JSZip();
       zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
       zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-      zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyXml}</w:body></w:document>`);
+      zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${blocks.join('')}</w:body></w:document>`);
       const b64 = await zip.generateAsync({ type: 'base64' });
       return { success: true, fileName: 'Template_Soal_CBT_Pro.docx', base64Docx: b64 };
     }
@@ -2180,10 +2253,10 @@
       const docFile = zip.file('word/document.xml');
       if (!docFile) return { success: false, message: 'Struktur word/document.xml tidak ditemukan.' };
       const dom = parser.parseFromString(await docFile.async('string'), 'application/xml');
-      const paragraphs = Array.from(dom.getElementsByTagNameNS('*', 'p'));
+      const bodyNode = dom.getElementsByTagNameNS('*', 'body')[0];
+      if (!bodyNode) return { success: false, message: 'Isi dokumen Word kosong.' };
 
-      const extractedLines = [];
-      for (const p of paragraphs) {
+      const extractParagraphData = (p) => {
         let text = '';
         const images = [];
         for (const ch of p.childNodes) {
@@ -2198,8 +2271,47 @@
             }
           }
         }
-        text = text.trim();
-        if (text || images.length > 0) extractedLines.push({ text, images });
+        return { text: text.trim(), images };
+      };
+
+      const extractedLines = [];
+      for (const child of bodyNode.childNodes) {
+        if (child.localName === 'p') {
+          const pData = extractParagraphData(child);
+          if (pData.text || pData.images.length > 0) {
+            extractedLines.push({ type: 'p', text: pData.text, images: pData.images });
+          }
+        } else if (child.localName === 'tbl') {
+          const trNodes = Array.from(child.childNodes).filter(n => n.localName === 'tr');
+          const matrix = trNodes.map(tr => {
+            const tcNodes = Array.from(tr.childNodes).filter(n => n.localName === 'tc');
+            return tcNodes.map(tc => {
+              const ps = Array.from(tc.getElementsByTagNameNS('*', 'p'));
+              const cellTexts = [];
+              const cellImgs = [];
+              ps.forEach(p => {
+                const pd = extractParagraphData(p);
+                if (pd.text) cellTexts.push(pd.text);
+                if (pd.images.length > 0) cellImgs.push(...pd.images);
+              });
+              return { text: cellTexts.join('<br>'), images: cellImgs };
+            });
+          });
+
+          if (matrix.length > 0) {
+            const htmlRows = matrix.map((row, rIdx) => {
+              const tag = rIdx === 0 ? 'th' : 'td';
+              const cellsHtml = row.map(c => `<${tag}>${c.text}</${tag}>`).join('');
+              return `<tr>${cellsHtml}</tr>`;
+            }).join('');
+            extractedLines.push({
+              type: 'tbl',
+              text: `<table>${htmlRows}</table>`,
+              tableMatrix: matrix,
+              images: []
+            });
+          }
+        }
       }
 
       const rawBlocks = [];
@@ -2207,7 +2319,7 @@
       for (const ln of extractedLines) {
         const t = ln.text;
         if (t.startsWith('TEMPLATE RESMI IMPOR SOAL') || t.startsWith('Petunjuk Penggunaan:') || t.startsWith('---')) continue;
-        if (/^[1234]\.\s*(Pisahkan|Sisipkan|Jangan|Anda dapat|Untuk jenis)/i.test(t)) continue;
+        if (/^[1234]\.\s*(Pisahkan|Sisipkan|Anda dapat|Untuk jenis|Untuk soal)/i.test(t)) continue;
         if (/^\[SOAL\]$/i.test(t)) {
           if (curBlock.length > 0) { rawBlocks.push(curBlock); curBlock = []; }
           continue;
@@ -2217,20 +2329,61 @@
       if (curBlock.length > 0) rawBlocks.push(curBlock);
 
       const questions = rawBlocks.map((blk, i) => {
-        const item = { Number: i + 1, QuestionType: 'PG', Weight: 1, Difficulty: 'Sedang', QuestionText: '', QuestionImageURL: '', Options: [], AnswerKeyRaw: '', Discussion: '', ScoringMode: 'PARTIAL', isValid: true, errors: [] };
+        const item = {
+          Number: i + 1,
+          QuestionType: 'PG',
+          Weight: 1,
+          Difficulty: 'Sedang',
+          QuestionText: '',
+          QuestionImageURL: '',
+          Options: [],
+          AnswerKeyRaw: '',
+          Discussion: '',
+          ScoringMode: 'PARTIAL',
+          isValid: true,
+          errors: []
+        };
         let active = 'QUESTION', curOpt = null;
+
         for (const ln of blk) {
           const txt = ln.text || '', imgs = ln.images || [];
           let m;
+
+          // Jika guru membuat tabel 2 kolom langsung di soal MENJODOHKAN atau BENAR_SALAH
+          if (ln.type === 'tbl' && (item.QuestionType === 'MENJODOHKAN' || item.QuestionType === 'BENAR_SALAH') && item.Options.length === 0 && ln.tableMatrix && ln.tableMatrix.length >= 2) {
+            const hasHeader = /pernyataan|premis|soal|no/i.test(ln.tableMatrix[0][0].text);
+            const dataRows = hasHeader ? ln.tableMatrix.slice(1) : ln.tableMatrix;
+            dataRows.forEach((r, rIdx) => {
+              const colOffset = r.length >= 3 && /^\d+\.?$/.test(r[0].text.trim()) ? 1 : 0;
+              const leftTxt = (r[colOffset]?.text || '').replace(/<br>/g, ' ').trim();
+              const rightTxt = (r[colOffset + 1]?.text || '').replace(/<br>/g, ' ').trim();
+              if (leftTxt) {
+                const lbl = String(rIdx + 1);
+                if (item.QuestionType === 'BENAR_SALAH') {
+                  const nk = ['SALAH', 'S', 'FALSE'].includes(rightTxt.toUpperCase()) ? 'SALAH' : 'BENAR';
+                  item.Options.push({ OptionLabel: lbl, OptionText: leftTxt, OptionImageURL: r[colOffset]?.images?.[0] || '', PairText: nk, IsCorrect: nk === 'BENAR' });
+                } else {
+                  item.Options.push({ OptionLabel: lbl, OptionText: leftTxt, OptionImageURL: r[colOffset]?.images?.[0] || '', PairText: rightTxt, IsCorrect: true });
+                }
+              }
+            });
+            continue;
+          }
+
+          if (ln.type === 'tbl') {
+            item.QuestionText += (item.QuestionText ? '\n' : '') + txt;
+            continue;
+          }
+
           if ((m = txt.match(/^NO\s*:\s*(\d+)/i))) { item.Number = parseInt(m[1], 10); continue; }
           if ((m = txt.match(/^JENIS\s*:\s*(.+)/i))) {
             const rt = m[1].trim().toUpperCase();
             if (rt === 'PG' || rt === 'PILIHAN GANDA') item.QuestionType = 'PG';
             else if (rt === 'PGK' || rt === 'PILIHAN GANDA KOMPLEKS') item.QuestionType = 'PGK';
-            else if (rt === 'MENJODOHKAN') item.QuestionType = 'MENJODOHKAN';
-            else if (['BENAR_SALAH','BENAR/SALAH','BS'].includes(rt)) item.QuestionType = 'BENAR_SALAH';
-            else if (['ESSAY','ESAI','URAIAN','ISIAN'].includes(rt)) item.QuestionType = 'ESSAY';
-            else if (['PG+ESSAY','PG_ESSAY','PG ESSAY','PG+ESAI','PG DAN ESSAY'].includes(rt)) item.QuestionType = 'PG_ESSAY';
+            else if (rt === 'MENJODOHKAN' || rt === 'PERBANDINGAN') item.QuestionType = 'MENJODOHKAN';
+            else if (['BENAR_SALAH', 'BENAR/SALAH', 'BS'].includes(rt)) item.QuestionType = 'BENAR_SALAH';
+            else if (['ESSAY', 'ESAI', 'URAIAN', 'ISIAN'].includes(rt)) item.QuestionType = 'ESSAY';
+            else if (['PG+ESSAY', 'PG_ESSAY', 'PG ESSAY', 'PG+ESAI', 'PG DAN ESSAY'].includes(rt)) item.QuestionType = 'PG_ESSAY';
             else { item.QuestionType = rt; item.errors.push(`Jenis soal "${rt}" tidak dikenali.`); }
             continue;
           }
@@ -2244,18 +2397,18 @@
             active = 'QUESTION'; curOpt = null; continue;
           }
           if ((m = txt.match(/^PASANGAN[_\s]*(\d+)\s*:\s*(.+)/i))) {
-            const p = m[2].split(/\s*=>\s*|\s*\|\s*/);
-            curOpt = { OptionLabel: m[1], OptionText: (p[0]||'').trim(), OptionImageURL: imgs[0]||'', PairText: (p[1]||'').trim(), IsCorrect: true };
+            const p = m[2].split(/\s*(?:=>|->|→|\|)\s*/);
+            curOpt = { OptionLabel: m[1], OptionText: (p[0] || '').trim(), OptionImageURL: imgs[0] || '', PairText: (p[1] || '').trim(), IsCorrect: true };
             item.Options.push(curOpt); active = 'OPTION'; continue;
           }
           if ((m = txt.match(/^PERNYATAAN[_\s]*(\d+)\s*:\s*(.+)/i))) {
-            const p = m[2].split(/\s*=>\s*|\s*\|\s*/);
-            const nk = ['SALAH','S','FALSE'].includes((p[1]||'BENAR').trim().toUpperCase()) ? 'SALAH' : 'BENAR';
-            curOpt = { OptionLabel: m[1], OptionText: (p[0]||'').trim(), OptionImageURL: imgs[0]||'', PairText: nk, IsCorrect: nk === 'BENAR' };
+            const p = m[2].split(/\s*(?:=>|->|→|\|)\s*/);
+            const nk = ['SALAH', 'S', 'FALSE'].includes((p[1] || 'BENAR').trim().toUpperCase()) ? 'SALAH' : 'BENAR';
+            curOpt = { OptionLabel: m[1], OptionText: (p[0] || '').trim(), OptionImageURL: imgs[0] || '', PairText: nk, IsCorrect: nk === 'BENAR' };
             item.Options.push(curOpt); active = 'OPTION'; continue;
           }
           if ((m = txt.match(/^([A-F])[\.\)]\s*(.*)/i))) {
-            curOpt = { OptionLabel: m[1].toUpperCase(), OptionText: m[2].trim(), OptionImageURL: imgs[0]||'', PairText: '', IsCorrect: false };
+            curOpt = { OptionLabel: m[1].toUpperCase(), OptionText: m[2].trim(), OptionImageURL: imgs[0] || '', PairText: '', IsCorrect: false };
             item.Options.push(curOpt); active = 'OPTION'; continue;
           }
           if (active === 'OPTION' && curOpt) {
@@ -2268,6 +2421,8 @@
             if (imgs[0] && !item.QuestionImageURL) item.QuestionImageURL = imgs[0];
           }
         }
+
+        // Validasi per jenis soal
         if (item.QuestionType === 'PG' || item.QuestionType === 'PG_ESSAY') {
           const k = item.AnswerKeyRaw.trim().toUpperCase();
           item.Options.forEach(o => { o.IsCorrect = (o.OptionLabel === k); });
@@ -2278,14 +2433,29 @@
           const ks = item.AnswerKeyRaw.toUpperCase().split(/[\s,;]+/).filter(Boolean);
           item.Options.forEach(o => { o.IsCorrect = ks.includes(o.OptionLabel); });
           if (!item.Options.some(o => o.IsCorrect)) item.errors.push('Kunci PGK belum ditentukan.');
+        } else if (item.QuestionType === 'MENJODOHKAN') {
+          if (item.Options.length < 2) item.errors.push('Soal Menjodohkan minimal memiliki 2 pasangan (PASANGAN_1: Kiri => Kanan).');
+          if (item.Options.some(o => !o.OptionText || !o.PairText)) item.errors.push('Ada pasangan menjodohkan yang kosong (pastikan memakai pemisah => ).');
+          item.AnswerKeyRaw = item.Options.map(o => `${o.OptionLabel}→${o.PairText}`).join('; ');
+        } else if (item.QuestionType === 'BENAR_SALAH') {
+          if (item.Options.length < 1) item.errors.push('Soal Benar/Salah minimal memiliki 1 pernyataan (PERNYATAAN_1: Teks => BENAR/SALAH).');
+          item.AnswerKeyRaw = item.Options.map(o => `${o.OptionLabel}:${o.PairText}`).join(', ');
         } else if (item.QuestionType === 'ESSAY') {
           item.Options = []; item.AnswerKeyRaw = 'KOREKSI_MANUAL';
           if (!item.QuestionText && !item.QuestionImageURL) item.errors.push('Teks soal Essay kosong.');
         }
+
         item.isValid = item.errors.length === 0;
         return item;
       });
-      return { success: true, totalRead: questions.length, validCount: questions.filter(q => q.isValid).length, invalidCount: questions.filter(q => !q.isValid).length, questions };
+
+      return {
+        success: true,
+        totalRead: questions.length,
+        validCount: questions.filter(q => q.isValid).length,
+        invalidCount: questions.filter(q => !q.isValid).length,
+        questions
+      };
     }
 
     /* ================= PENYIMPANAN PENGATURAN LOKAL UJIAN (MIN SUBMIT & MAX CHEAT) ================= */
