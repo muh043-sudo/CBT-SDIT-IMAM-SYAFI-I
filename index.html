@@ -5812,23 +5812,39 @@
       }, { passive: true });
     });
 
-    // 6. Deteksi Hilang Fokus (Tarik Notifikasi HP / Pop-up WA / Aplikasi Lain)
+    // ================= JEMBATAN DARI SISTEM OPERASI ANDROID (OS LEVEL) =================
+    // Dipanggil otomatis jika HTML ini dibungkus ke dalam APK WebView Android
+    window.pelanggaranDariAndroid = function(pesanDariOS) {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      document.body.classList.add('cbt-privacy-blur');
+      triggerCheatViolation(pesanDariOS || 'Terdeteksi Google Assistant / Floating Window / Circle to Search (OS Level)');
+    };
+
+    // 6. Deteksi Hilang Fokus & Perubahan Visibilitas (Google Assistant, Circle to Search, Pop-up)
     window.addEventListener('blur', () => {
       if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
       document.body.classList.add('cbt-privacy-blur');
       setTimeout(() => {
         if (!document.hasFocus()) {
-          triggerCheatViolation('Layar ujian kehilangan fokus (notifikasi / aplikasi lain dibuka)');
+          triggerCheatViolation('Layar ujian kehilangan fokus (Google Assistant / Floating Window / Notifikasi dibuka)');
         }
-      }, 150);
+      }, 80);
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      if (document.hidden) {
+        document.body.classList.add('cbt-privacy-blur');
+        triggerCheatViolation('Halaman ujian tertutup oleh aplikasi lain / Circle to Search / Assistant');
+      }
     });
 
     window.addEventListener('focus', () => {
       document.body.classList.remove('cbt-privacy-blur');
     });
 
-    // 7. Deteksi Split-Screen & Floating Window (dengan toleransi rotasi HP)
-    window.addEventListener('resize', () => {
+    // 7. Deteksi Split-Screen, Floating Window, & Visual Viewport (Overlay Keyboard/Assistant)
+    function checkWindowShrink(reasonLabel) {
       if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
       const w = window.innerWidth;
       const h = window.innerHeight;
@@ -5852,20 +5868,44 @@
       const widthRatio = w / _initialScreenWidth;
 
       if (widthRatio < 0.80 || (!isTypingEssay && heightRatio < 0.75)) {
-        triggerCheatViolation('Terdeteksi mode Split Screen / Floating Window (layar menyusut)');
+        triggerCheatViolation(reasonLabel || 'Terdeteksi mode Split Screen / Floating Window (layar menyusut)');
       }
-    });
+    }
 
-    // 8. Deteksi Multi-Monitor & DevTools Terbuka (Desktop)
+    window.addEventListener('resize', () => checkWindowShrink('Terdeteksi mode Split Screen / Floating Window'));
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => {
+        if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+        const activeEl = document.activeElement;
+        const isTypingEssay = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
+        // Jika viewport visual menyusut drastis padahal siswa tidak sedang mengetik Essay (tanda panel Assistant/Floating muncul)
+        if (!isTypingEssay && window.visualViewport.height < (_initialScreenHeight * 0.72)) {
+          document.body.classList.add('cbt-privacy-blur');
+          triggerCheatViolation('Terdeteksi panel mengambang / Google Assistant muncul di layar');
+        }
+      });
+    }
+
+    // 8. Pemantauan Aktif Berkelanjutan (Cek Fokus, Multi-Monitor & DevTools)
     setInterval(() => {
-      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode || _isMobileDevice) return;
-      if (window.screen && window.screen.isExtended) {
-        triggerCheatViolation('Terdeteksi layar tambahan (Multi-Monitor) aktif');
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+
+      // Deteksi jika jendela mengambang (Floating Window) menutupi layar sehingga document.hasFocus() menjadi false
+      if (!document.hasFocus()) {
+        document.body.classList.add('cbt-privacy-blur');
+        triggerCheatViolation('Terdeteksi jendela mengambang / Google Assistant aktif di atas layar ujian');
       }
-      if ((window.outerWidth - window.innerWidth > 180) || (window.outerHeight - window.innerHeight > 180)) {
-        triggerCheatViolation('Terdeteksi panel Inspect Element / DevTools terbuka');
+
+      if (!_isMobileDevice) {
+        if (window.screen && window.screen.isExtended) {
+          triggerCheatViolation('Terdeteksi layar tambahan (Multi-Monitor) aktif');
+        }
+        if ((window.outerWidth - window.innerWidth > 180) || (window.outerHeight - window.innerHeight > 180)) {
+          triggerCheatViolation('Terdeteksi panel Inspect Element / DevTools terbuka');
+        }
       }
-    }, 3000);
+    }, 1500);
 
    async function handleResetStudentLogin(studentId, studentName) {
       const pilihan = prompt(
