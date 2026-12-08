@@ -681,8 +681,45 @@
       .sidebar.open { transform: translateX(0); }
       .main-area { margin-left: 0; }
       .menu-toggle { display: block; }
-      .exam-body { grid-template-columns: 1fr; }
-      .question-nav-panel { position: static; }
+      #examRunnerView:not(.desktop-fullscreen-mode) .exam-body { grid-template-columns: 1fr; }
+      #examRunnerView:not(.desktop-fullscreen-mode) .question-nav-panel { position: static; }
+    }
+
+    /* ================= MODE DESKTOP FULLSCREEN SAAT HALAMAN UJIAN ================= */
+    body.exam-fullscreen-active {
+      overflow: hidden !important;
+      background-color: #e2e8f0;
+    }
+
+    #examRunnerView.desktop-fullscreen-mode {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      max-width: none !important;
+      z-index: 4500 !important;
+      overflow-y: auto !important;
+      overflow-x: auto !important;
+      background: #e2e8f0;
+      display: flex !important;
+      flex-direction: column !important;
+    }
+
+    #examRunnerView.desktop-fullscreen-mode .exam-header {
+      min-width: 1024px;
+      width: 100%;
+    }
+
+    #examRunnerView.desktop-fullscreen-mode .exam-body {
+      min-width: 1024px;
+      max-width: 1360px;
+      width: 100%;
+      grid-template-columns: 1fr 310px !important;
+    }
+
+    #examRunnerView.desktop-fullscreen-mode .question-nav-panel {
+      position: sticky !important;
+      top: 86px !important;
     }
 
     .print-card-grid {
@@ -2625,6 +2662,7 @@
       localStorage.removeItem('CBT_PRO_SESSION_TOKEN');
       STATE.token = '';
       STATE.session = null;
+      exitExamDesktopFullscreen();
       document.getElementById('teacherAppView').classList.add('hidden');
       document.getElementById('studentDashboardView').classList.add('hidden');
       document.getElementById('examRunnerView').classList.add('hidden');
@@ -4167,6 +4205,7 @@
 
         document.getElementById('teacherAppView').classList.add('hidden');
         document.getElementById('examRunnerView').classList.remove('hidden');
+        enterExamDesktopFullscreen();
 
         document.getElementById('runnerExamTitle').innerHTML = `<span class="badge badge-yellow" style="margin-right:8px;">MODE PREVIEW GURU</span> ${escapeHtml(ex.ExamTitle)} (${escapeHtml(ex.SubjectName)})`;
         document.getElementById('runnerStudentIdentity').textContent = `Simulasi Tampilan Siswa (${previewQuestions.length} Soal) • Guru: ${STATE.session.FullName}`;
@@ -4212,6 +4251,7 @@
         finishBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Selesai & Kumpulkan Ujian';
       }
 
+      exitExamDesktopFullscreen();
       document.getElementById('examRunnerView').classList.add('hidden');
       document.getElementById('teacherAppView').classList.remove('hidden');
       showToast('Kembali ke panel manajemen ujian guru.', 'info');
@@ -4967,6 +5007,63 @@
       launchExamSession(examId, tokenVal);
     }
 
+    /* ================= HELPER MODE DESKTOP FULLSCREEN HALAMAN UJIAN ================= */
+    const _originalViewportMetaContent = (document.querySelector('meta[name="viewport"]') && document.querySelector('meta[name="viewport"]').getAttribute('content'))
+      || 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+
+    function enterExamDesktopFullscreen() {
+      const examView = document.getElementById('examRunnerView');
+      const viewportMeta = document.querySelector('meta[name="viewport"]');
+
+      // Paksa viewport ke proporsi layar Desktop (1200px) agar tampilan di HP/Tablet menjadi mode desktop utuh
+      if (viewportMeta) {
+        const screenW = window.screen && window.screen.width ? window.screen.width : window.innerWidth;
+        const desktopWidth = 1200;
+        const fitScale = screenW < desktopWidth ? Math.max(0.25, Number((screenW / desktopWidth).toFixed(3))) : 1;
+        viewportMeta.setAttribute('content', `width=${desktopWidth}, initial-scale=${fitScale}, minimum-scale=0.2, maximum-scale=3.0, user-scalable=yes`);
+      }
+
+      document.body.classList.add('exam-fullscreen-active');
+      if (examView) {
+        examView.classList.add('desktop-fullscreen-mode');
+        examView.scrollTop = 0;
+      }
+
+      try {
+        const docEl = document.documentElement;
+        const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
+        if (!isFs) {
+          if (docEl.requestFullscreen) docEl.requestFullscreen().catch(() => {});
+          else if (docEl.webkitRequestFullscreen) docEl.webkitRequestFullscreen();
+          else if (docEl.msRequestFullscreen) docEl.msRequestFullscreen();
+        }
+      } catch (e) {}
+    }
+
+    function exitExamDesktopFullscreen() {
+      const examView = document.getElementById('examRunnerView');
+      const viewportMeta = document.querySelector('meta[name="viewport"]');
+
+      if (viewportMeta) {
+        viewportMeta.setAttribute('content', _originalViewportMetaContent);
+      }
+
+      document.body.classList.remove('exam-fullscreen-active');
+      if (examView) {
+        examView.classList.remove('desktop-fullscreen-mode');
+      }
+
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+          document.webkitExitFullscreen();
+        } else if (document.msFullscreenElement && document.msExitFullscreen) {
+          document.msExitFullscreen();
+        }
+      } catch (e) {}
+    }
+
     async function launchExamSession(examId, examToken) {
       // Paksa masuk Fullscreen seketika saat tombol diklik (sebelum proses async Supabase)
       try {
@@ -4996,6 +5093,7 @@
 
       document.getElementById('studentDashboardView').classList.add('hidden');
       document.getElementById('examRunnerView').classList.remove('hidden');
+      enterExamDesktopFullscreen();
 
       document.getElementById('runnerExamTitle').textContent = `${res.exam.ExamTitle} (${res.exam.SubjectName})`;
       document.getElementById('runnerStudentIdentity').textContent = `Peserta: ${res.student.FullName} (${res.student.NIS} - ${res.student.ClassName})`;
@@ -5011,8 +5109,10 @@
 
       _cheatCount = 0;
       _cheatListenerActive = true;
-      _initialScreenHeight = window.innerHeight;
-      _initialScreenWidth = window.innerWidth;
+      setTimeout(() => {
+        _initialScreenHeight = window.innerHeight;
+        _initialScreenWidth = window.innerWidth;
+      }, 350);
       const cheatBadge = document.getElementById('cheatWarningBadge');
       if (cheatBadge) cheatBadge.classList.add('hidden');
 
@@ -5639,6 +5739,7 @@
         document.exitFullscreen().catch(() => {});
       }
 
+      exitExamDesktopFullscreen();
       document.getElementById('examRunnerView').classList.add('hidden');
       document.getElementById('studentDashboardView').classList.add('hidden');
       const loginView = document.getElementById('loginView');
@@ -6404,6 +6505,7 @@
         STATE.examRunner.questions = [];
         STATE.examRunner.answers = {};
 
+        exitExamDesktopFullscreen();
         document.getElementById('examRunnerView').classList.add('hidden');
         document.getElementById('studentDashboardView').classList.remove('hidden');
         await loadStudentDashboard();
