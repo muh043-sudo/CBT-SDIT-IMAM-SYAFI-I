@@ -3948,43 +3948,77 @@
       const bankId = document.getElementById('filterQBank').value;
       const bankObj = STATE.master.banks.find(b => String(b.BankID) === String(bankId));
       const targetLabel = bankObj
-        ? `pada Bank Soal "${bankObj.BankTitle}"`
+        ? `pada Bank Soal <strong>"${escapeHtml(bankObj.BankTitle)}"</strong>`
         : 'yang sedang tampil di daftar ini';
 
-      const konfirmasi1 = confirm(
-        `PERINGATAN KERAS!\n\nAnda akan menghapus SEMUA (${list.length}) butir soal ${targetLabel}.\nData yang sudah dihapus tidak dapat dikembalikan!\n\nLanjutkan?`
-      );
-      if (!konfirmasi1) return;
+      const body = `
+        <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:14px; border-radius:10px; margin-bottom:14px;">
+          <i class="fa-solid fa-triangle-exclamation"></i> <strong>PERINGATAN KERAS!</strong><br>
+          Anda akan menghapus <strong>SEMUA (${list.length}) butir soal</strong> ${targetLabel}.
+          Data soal yang dihapus tidak dapat dikembalikan.
+        </div>
+        <div class="form-group">
+          <label>Ketik kata <strong>HAPUS</strong> (huruf besar) untuk mengonfirmasi:</label>
+          <input type="text" id="mdlConfirmDeleteAllInput" class="form-control" placeholder="Ketik HAPUS di sini..." autocomplete="off">
+        </div>
+      `;
+      const footer = `
+        <button class="btn btn-outline" onclick="closeUniversalModal()">Batal</button>
+        <button class="btn btn-danger" onclick="executeDeleteAllQuestions()">
+          <i class="fa-solid fa-trash-can"></i> Ya, Hapus Semua (${list.length} Soal)
+        </button>
+      `;
+      openUniversalModal('Konfirmasi Hapus Semua Soal', body, footer);
+    }
 
-      const ketikHapus = prompt(`Ketik kata HAPUS (huruf besar) untuk mengonfirmasi penghapusan ${list.length} soal:`);
-      if (ketikHapus !== 'HAPUS') {
-        showToast('Penghapusan massal dibatalkan.', 'info');
+    async function executeDeleteAllQuestions() {
+      const inputVal = (document.getElementById('mdlConfirmDeleteAllInput')?.value || '').trim();
+      if (inputVal !== 'HAPUS') {
+        showToast('Ketik kata HAPUS dengan huruf kapital untuk melanjutkan.', 'warning');
         return;
       }
 
-      showLoading(`Menghapus ${list.length} butir soal...`);
+      const list = STATE.questionsList || [];
+      const questionIds = list.map(q => q.QuestionID).filter(Boolean);
+      if (questionIds.length === 0) return;
+
+      closeUniversalModal();
+      showLoading(`Menghapus ${questionIds.length} butir soal...`);
+
       try {
         const sb = getSupabaseClient();
-        const questionIds = list.map(q => q.QuestionID).filter(Boolean);
 
-        // 1. Hapus seluruh opsi jawaban terkait di tabel question_options
-        for (let i = 0; i < questionIds.length; i += 200) {
-          const batch = questionIds.slice(i, i + 200);
-          await sb.from('question_options').delete().in('QuestionID', batch);
+        // Helper penghapusan aman (tahan terhadap perbedaan huruf besar/kecil nama kolom di Supabase)
+        const safeDeleteIn = async (tableName, ids) => {
+          let res = await sb.from(tableName).delete().in('QuestionID', ids);
+          if (res.error && res.error.message && res.error.message.toLowerCase().includes('column')) {
+            res = await sb.from(tableName).delete().in('questionid', ids);
+          }
+          return res;
+        };
+
+        for (let i = 0; i < questionIds.length; i += 100) {
+          const batch = questionIds.slice(i, i + 100);
+
+          // 1. Bersihkan relasi di tabel anak terlebih dahulu agar tidak terkena Foreign Key Error
+          await safeDeleteIn('answers', batch);
+          await safeDeleteIn('exam_questions', batch);
+          await safeDeleteIn('question_options', batch);
+
+          // 2. Hapus butir soal utama di tabel questions
+          const delQ = await safeDeleteIn('questions', batch);
+          if (delQ.error) {
+            throw new Error(delQ.error.message);
+          }
         }
 
-        // 2. Hapus seluruh butir soal terpilih di tabel questions
-        for (let i = 0; i < questionIds.length; i += 200) {
-          const batch = questionIds.slice(i, i + 200);
-          const { error } = await sb.from('questions').delete().in('QuestionID', batch);
-          if (error) throw new Error(error.message);
-        }
-
+        STATE.questionsList = [];
+        renderQuestionsTable();
         showToast(`Berhasil menghapus ${questionIds.length} butir soal!`, 'success');
         await refreshTeacherData();
         await loadFilteredQuestions();
       } catch (err) {
-        showToast('Gagal menghapus semua soal: ' + err.message, 'error');
+        showToast('Gagal menghapus soal: ' + err.message, 'error');
       } finally {
         hideLoading();
       }
