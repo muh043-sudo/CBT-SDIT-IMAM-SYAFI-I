@@ -685,7 +685,7 @@
       #examRunnerView:not(.desktop-fullscreen-mode) .question-nav-panel { position: static; }
     }
 
-    /* ================= MODE DESKTOP FULLSCREEN SAAT HALAMAN UJIAN ================= */
+    /* ================= MODE DESKTOP FULLSCREEN & KUNCI LANDSCAPE ================= */
     body.exam-fullscreen-active {
       overflow: hidden !important;
       background-color: #e2e8f0;
@@ -703,6 +703,20 @@
       background: #e2e8f0;
       display: flex !important;
       flex-direction: column !important;
+    }
+
+    /* Fallback jika browser/OS tidak mengizinkan screen.orientation.lock('landscape') saat HP posisi portrait */
+    @media screen and (orientation: portrait) {
+      #examRunnerView.desktop-fullscreen-mode.force-landscape-fallback {
+        width: 100vh !important;
+        height: 100vw !important;
+        top: 50% !important;
+        left: 50% !important;
+        right: auto !important;
+        bottom: auto !important;
+        transform: translate(-50%, -50%) rotate(90deg) !important;
+        transform-origin: center center !important;
+      }
     }
 
     #examRunnerView.desktop-fullscreen-mode .exam-header {
@@ -5177,20 +5191,62 @@
       launchExamSession(examId, tokenVal);
     }
 
-    /* ================= HELPER MODE DESKTOP FULLSCREEN HALAMAN UJIAN ================= */
+    /* ================= HELPER MODE DESKTOP FULLSCREEN & KUNCI LANDSCAPE ================= */
     const _originalViewportMetaContent = (document.querySelector('meta[name="viewport"]') && document.querySelector('meta[name="viewport"]').getAttribute('content'))
       || 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
 
-    function enterExamDesktopFullscreen() {
+    async function lockScreenToLandscape() {
+      const examView = document.getElementById('examRunnerView');
+      try {
+        if (screen.orientation && screen.orientation.lock) {
+          await screen.orientation.lock('landscape');
+          if (examView) examView.classList.remove('force-landscape-fallback');
+          return;
+        }
+        const legacyLock = screen.lockOrientation || screen.mozLockOrientation || screen.msLockOrientation;
+        if (legacyLock) {
+          const ok = legacyLock.call(screen, 'landscape');
+          if (ok && examView) {
+            examView.classList.remove('force-landscape-fallback');
+            return;
+          }
+        }
+      } catch (err) {
+        // Browser menolak kunci orientasi bawaan -> aktifkan rotasi CSS 90 derajat otomatis
+      }
+      if (examView && _isMobileDevice) {
+        examView.classList.add('force-landscape-fallback');
+      }
+    }
+
+    function unlockScreenOrientation() {
+      const examView = document.getElementById('examRunnerView');
+      if (examView) examView.classList.remove('force-landscape-fallback');
+      try {
+        if (screen.orientation && screen.orientation.unlock) {
+          screen.orientation.unlock();
+        } else {
+          const legacyUnlock = screen.unlockOrientation || screen.mozUnlockOrientation || screen.msUnlockOrientation;
+          if (legacyUnlock) legacyUnlock.call(screen);
+        }
+      } catch (e) {}
+    }
+
+    async function enterExamDesktopFullscreen() {
       const examView = document.getElementById('examRunnerView');
       const viewportMeta = document.querySelector('meta[name="viewport"]');
 
-      // Paksa viewport ke proporsi layar Desktop (1200px) agar tampilan di HP/Tablet menjadi mode desktop utuh
+      // Gunakan sisi terpanjang layar sebagai acuan lebar landscape
+      const rawW = window.screen && window.screen.width ? window.screen.width : window.innerWidth;
+      const rawH = window.screen && window.screen.height ? window.screen.height : window.innerHeight;
+      const landscapeScreenW = Math.max(rawW, rawH);
+
       if (viewportMeta) {
-        const screenW = window.screen && window.screen.width ? window.screen.width : window.innerWidth;
-        const desktopWidth = 1200;
-        const fitScale = screenW < desktopWidth ? Math.max(0.25, Number((screenW / desktopWidth).toFixed(3))) : 1;
-        viewportMeta.setAttribute('content', `width=${desktopWidth}, initial-scale=${fitScale}, minimum-scale=0.2, maximum-scale=3.0, user-scalable=yes`);
+        const desktopWidth = 1150;
+        const fitScale = landscapeScreenW < desktopWidth
+          ? Math.max(0.35, Number((landscapeScreenW / desktopWidth).toFixed(3)))
+          : 1;
+        viewportMeta.setAttribute('content', `width=${desktopWidth}, initial-scale=${fitScale}, minimum-scale=0.25, maximum-scale=3.0, user-scalable=yes`);
       }
 
       document.body.classList.add('exam-fullscreen-active');
@@ -5203,16 +5259,20 @@
         const docEl = document.documentElement;
         const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement);
         if (!isFs) {
-          if (docEl.requestFullscreen) docEl.requestFullscreen().catch(() => {});
+          if (docEl.requestFullscreen) await docEl.requestFullscreen();
           else if (docEl.webkitRequestFullscreen) docEl.webkitRequestFullscreen();
           else if (docEl.msRequestFullscreen) docEl.msRequestFullscreen();
         }
       } catch (e) {}
+
+      await lockScreenToLandscape();
     }
 
     function exitExamDesktopFullscreen() {
       const examView = document.getElementById('examRunnerView');
       const viewportMeta = document.querySelector('meta[name="viewport"]');
+
+      unlockScreenOrientation();
 
       if (viewportMeta) {
         viewportMeta.setAttribute('content', _originalViewportMetaContent);
@@ -5235,12 +5295,20 @@
     }
 
     async function launchExamSession(examId, examToken) {
-      // Paksa masuk Fullscreen seketika saat tombol diklik (sebelum proses async Supabase)
+      // Paksa masuk Fullscreen & kunci orientasi Landscape seketika saat tombol diklik
       try {
-     const docEl = document.documentElement;
-     if (docEl.requestFullscreen) docEl.requestFullscreen().catch(() => {});
-     else if (docEl.webkitRequestFullscreen) docEl.webkitRequestFullscreen();
-   } catch (e) {}
+        const docEl = document.documentElement;
+        if (docEl.requestFullscreen) {
+          docEl.requestFullscreen().then(() => lockScreenToLandscape()).catch(() => lockScreenToLandscape());
+        } else if (docEl.webkitRequestFullscreen) {
+          docEl.webkitRequestFullscreen();
+          lockScreenToLandscape();
+        } else {
+          lockScreenToLandscape();
+        }
+      } catch (e) {
+        lockScreenToLandscape();
+      }
 
       const res = await callBackend('startOrResumeExam', [STATE.token, examId, examToken], 'Menyiapkan lembar soal ujian terenkripsi...');
       if (!res.success) {
@@ -5969,15 +6037,20 @@
     document.addEventListener('fullscreenchange', onFullscreenExitCheck);
     document.addEventListener('webkitfullscreenchange', onFullscreenExitCheck);
 
-    // Setiap sentuhan/klik di HP saat ujian berjalan akan mengunci ulang Fullscreen jika sempat lepas
+    // Setiap sentuhan/klik di HP saat ujian berjalan akan mengunci ulang Fullscreen & Landscape jika sempat lepas
     ['touchstart', 'touchend', 'mousedown'].forEach(ev => {
       document.addEventListener(ev, () => {
         if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
         const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
         if (!isFs) {
           const el = document.documentElement;
-          if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
-          else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+          if (el.requestFullscreen) el.requestFullscreen().then(() => lockScreenToLandscape()).catch(() => {});
+          else if (el.webkitRequestFullscreen) {
+            el.webkitRequestFullscreen();
+            lockScreenToLandscape();
+          }
+        } else {
+          lockScreenToLandscape();
         }
       }, { passive: true });
     });
