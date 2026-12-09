@@ -2830,6 +2830,9 @@
       STATE.session = res.session;
       STATE.settings = res.settings || {};
       localStorage.setItem('CBT_PRO_SESSION_TOKEN', STATE.token);
+      if (STATE.session.RefID) {
+        clearLocalStudentLockoutState(STATE.session.RefID, STATE.session.FullName);
+      }
       applySchoolBranding();
       showToast('Selamat datang, ' + STATE.session.FullName + '!', 'success');
       routeByRole();
@@ -5960,17 +5963,15 @@
       try {
         const sb = getSupabaseClient();
         if (participantId) {
-          await sb.from('answers').delete().eq('ParticipantID', participantId);
-          await sb.from('exam_answers').delete().eq('ParticipantID', participantId);
           await sb.from('exam_participants').update({
-            Status: 'BELUM_MULAI',
-            AnswersJSON: null,
-            Answers: null,
-            Score: 0,
-            FinalGrade: 0,
+            Status: 'LOCKED',
             CheatCount: maxCheatLimit
           }).eq('ParticipantID', participantId);
-          localStorage.removeItem('CBT_BACKUP_ANS_' + participantId);
+          if (studentId) {
+            const sKey = normalizeStudentKey(studentId);
+            localStorage.setItem(`cbt_cheat_blocked_${sKey}`, '1');
+            localStorage.setItem(`cbt_blocked_at_${sKey}`, String(Date.now()));
+          }
         }
         if (studentId) {
           await sb.from('students').update({ IsLoggedIn: true }).eq('StudentID', studentId);
@@ -6176,7 +6177,26 @@
       }
     }, 1500);
 
-   async function handleResetStudentLogin(studentId, studentName) {
+   function normalizeStudentKey(val) {
+      return String(val || '').trim().toUpperCase().replace(/\s+/g, '_');
+    }
+
+    function clearLocalStudentLockoutState(studentId, studentName) {
+      const idKey = normalizeStudentKey(studentId);
+      const nameKey = normalizeStudentKey(studentName);
+      const ts = String(Date.now());
+      [idKey, nameKey].forEach(k => {
+        if (!k) return;
+        localStorage.removeItem(`cbt_active_login_${k}`);
+        localStorage.removeItem(`cbt_cheat_blocked_${k}`);
+        localStorage.removeItem(`cbt_violation_count_${k}`);
+        localStorage.removeItem(`cbt_violation_log_${k}`);
+        localStorage.removeItem(`cbt_blocked_at_${k}`);
+        localStorage.setItem(`cbt_unlock_token_${k}`, ts);
+      });
+    }
+
+    async function handleResetStudentLogin(studentId, studentName) {
       const pilihan = prompt(
         'Pilih tindakan reset untuk "' + studentName + '":\n' +
         'Ketik 1 = Reset Login Saja (Siswa bisa login & lanjut ujian)\n' +
@@ -6184,49 +6204,93 @@
         '1'
       );
       if (!pilihan) return;
+      const mode = pilihan.trim();
+      if (mode !== '1' && mode !== '2') {
+        showToast('Pilihan tidak valid. Ketik 1 atau 2.', 'warning');
+        return;
+      }
 
       showLoading('Memproses reset siswa...');
       try {
         const sb = getSupabaseClient();
+        const stLocal = (STATE.master.students || []).find(s => String(s.StudentID) === String(studentId));
+        const nisVal = stLocal ? String(stLocal.NIS || '').trim() : '';
+        const unameVal = stLocal ? String(stLocal.Username || '').trim() : '';
 
-        // 1. Cari UserID milik siswa di tabel users berdasarkan RefID = studentId
-        const { data: userRows } = await sb
-          .from('users')
-          .select('UserID')
-          .eq('RefID', studentId)
-          .eq('Role', 'SISWA');
+        // 1. Cari semua kemungkinan UserID milik siswa di tabel users (berdasarkan RefID, Username, atau NIS)
+        const { data: allUsers } = await sb.from('users').select('*');
+        const matchedUserIds = [];
+        (allUsers || []).forEach(u => {
+          const role = String(u.Role || u.role || '').toUpperCase();
+          const refId = String(u.RefID || u.refid || u.ref_id || '').trim();
+          const uName = String(u.Username || u.username || '').trim();
+          const uId = u.UserID || u.userid || u.id;
+          if (
+            uId &&
+            (refId === String(studentId).trim() ||
+              (nisVal && uName.toLowerCase() === nisVal.toLowerCase()) ||
+              (unameVal && uName.toLowerCase() === unameVal.toLowerCase())) &&
+            (!role || role === 'SISWA')
+          ) {
+            matchedUserIds.push(uId);
+          }
+        });
 
-        // 2. Hapus sesi aktif di tabel user_sessions (penyebab utama akun terkunci)
-        if (userRows && userRows.length > 0) {
-          const userIds = userRows.map(u => u.UserID);
-          await sb.from('user_sessions').delete().in('UserID', userIds);
+        // 2. Hapus seluruh sesi aktif di user_sessions (menggunakan UserID maupun StudentID)
+        if (matchedUserIds.length > 0) {
+          await sb.from('user_sessions').delete().in('UserID', matchedUserIds);
+          await sb.from('user_sessions').delete().in('userid', matchedUserIds);
         }
+        await sb.from('user_sessions').delete().eq('UserID', studentId);
 
-        // 3. Set IsLoggedIn = false di tabel students
+        // 3. Buka kunci status login & blokir pada tabel students (IsLoggedIn = false, IsLocked/IsBlocked = false jika ada)
         const res1 = await sb.from('students').update({ IsLoggedIn: false }).eq('StudentID', studentId).select('StudentID');
         if (res1.error || !res1.data || res1.data.length === 0) {
           await sb.from('students').update({ isloggedin: false }).eq('StudentID', studentId);
         }
+        // Coba bersihkan kolom blokir tambahan jika tersedia di skema DB
+        try {
+          await sb.from('students').update({ IsBlocked: false, CheatCount: 0 }).eq('StudentID', studentId);
+        } catch (e) {}
 
-        // 4. Reset CheatCount atau hapus sesi ujian jika memilih opsi 2
+        // 4. Tangani status partisipan ujian (Ketik 1: lanjut ujian & reset CheatCount; Ketik 2: hapus total sesi ujian)
         const examId = document.getElementById('monitoringExamSelect') ? document.getElementById('monitoringExamSelect').value : '';
-        if (pilihan.trim() === '2') {
+        if (mode === '2') {
+          let delAns = sb.from('answers').delete().eq('StudentID', studentId);
+          if (examId) delAns = delAns.eq('ExamID', examId);
+          await delAns;
+
           let delPart = sb.from('exam_participants').delete().eq('StudentID', studentId);
           if (examId) delPart = delPart.eq('ExamID', examId);
           await delPart;
+
+          let delRes = sb.from('results').delete().eq('StudentID', studentId);
+          if (examId) delRes = delRes.eq('ExamID', examId);
+          await delRes;
         } else {
-          let updPart = sb.from('exam_participants').update({ CheatCount: 0 }).eq('StudentID', studentId);
-          if (examId) updPart = updPart.eq('ExamID', examId);
-          await updPart;
+          // Ketik 1: Reset pelanggaran (CheatCount = 0) & pastikan Status tidak terkunci agar siswa bisa lanjut ujian
+          const { data: parts } = await sb.from('exam_participants').select('*').eq('StudentID', studentId);
+          for (const p of (parts || [])) {
+            if (examId && String(p.ExamID) !== String(examId)) continue;
+            const curSt = String(p.Status || '').toUpperCase();
+            const nextStatus = ['LOCKED', 'BLOCKED', 'TERKUNCI', 'BELUM_MULAI'].includes(curSt) ? 'IN_PROGRESS' : p.Status;
+            await sb.from('exam_participants').update({
+              CheatCount: 0,
+              Status: nextStatus
+            }).eq('ParticipantID', p.ParticipantID);
+          }
         }
 
-        const stLocal = (STATE.master.students || []).find(s => String(s.StudentID) === String(studentId));
+        // 5. Bersihkan kunci blokir lokal di browser
+        clearLocalStudentLockoutState(studentId, studentName);
+        if (nisVal) clearLocalStudentLockoutState(nisVal, studentName);
+
         if (stLocal) stLocal.IsLoggedIn = false;
 
         showToast(
-          pilihan.trim() === '2'
+          mode === '2'
             ? 'Login & sesi ujian "' + studentName + '" berhasil direset total!'
-            : 'Login "' + studentName + '" berhasil dibuka! Siswa bisa langsung masuk kembali.',
+            : 'Login "' + studentName + '" berhasil dibuka! Siswa dapat login ulang dan melanjutkan ujian.',
           'success'
         );
         renderStudentsTable();
@@ -6241,32 +6305,76 @@
     }
 
     async function handleResetAllStudentsLogin() {
-      if (!confirm('Reset status login SEMUA siswa yang sedang aktif/terkunci?')) return;
-      showLoading('Mereset seluruh login siswa...');
+      if (!confirm('Reset status login dan blokir pelanggaran SEMUA siswa yang sedang aktif/terkunci?\n(Jawaban ujian siswa yang sudah masuk tetap aman)')) return;
+      showLoading('Mereset seluruh login & status blokir siswa...');
       try {
         const sb = getSupabaseClient();
 
-        // 1. Ambil semua UserID dengan Role SISWA dari tabel users
-        const { data: userRows } = await sb
-          .from('users')
-          .select('UserID')
-          .eq('Role', 'SISWA');
+        // 1. Ambil semua user dengan Role SISWA (tahan terhadap perbedaan huruf besar/kecil kolom)
+        const { data: allUsers } = await sb.from('users').select('*');
+        const studentUserIds = [];
+        (allUsers || []).forEach(u => {
+          const role = String(u.Role || u.role || '').toUpperCase();
+          const uId = u.UserID || u.userid || u.id;
+          if (uId && role === 'SISWA') {
+            studentUserIds.push(uId);
+          }
+        });
 
-        // 2. Hapus semua sesi aktif siswa di tabel user_sessions
-        if (userRows && userRows.length > 0) {
-          const userIds = userRows.map(u => u.UserID);
-          await sb.from('user_sessions').delete().in('UserID', userIds);
+        // 2. Hapus seluruh sesi aktif siswa di tabel user_sessions
+        if (studentUserIds.length > 0) {
+          for (let i = 0; i < studentUserIds.length; i += 200) {
+            const batch = studentUserIds.slice(i, i + 200);
+            await sb.from('user_sessions').delete().in('UserID', batch);
+            await sb.from('user_sessions').delete().in('userid', batch);
+          }
         }
 
-        // 3. Set IsLoggedIn = false di tabel students
-        const res1 = await sb.from('students').update({ IsLoggedIn: false }).neq('StudentID', '0').select('StudentID');
-        if (res1.error || !res1.data || res1.data.length === 0) {
-          await sb.from('students').update({ isloggedin: false }).neq('StudentID', '0');
+        // 3. Set IsLoggedIn = false untuk seluruh siswa di tabel students
+        const allStudentIds = (STATE.master.students || []).map(s => s.StudentID).filter(Boolean);
+        if (allStudentIds.length > 0) {
+          for (let i = 0; i < allStudentIds.length; i += 200) {
+            const batch = allStudentIds.slice(i, i + 200);
+            const res1 = await sb.from('students').update({ IsLoggedIn: false }).in('StudentID', batch).select('StudentID');
+            if (res1.error || !res1.data || res1.data.length === 0) {
+              await sb.from('students').update({ isloggedin: false }).in('StudentID', batch);
+            }
+          }
+        } else {
+          await sb.from('students').update({ IsLoggedIn: false }).not('StudentID', 'is', null);
         }
+
+        // 4. Reset CheatCount = 0 & buka status terkunci pada exam_participants yang sedang aktif/terblokir
+        const { data: activeParts } = await sb.from('exam_participants').select('*');
+        for (const p of (activeParts || [])) {
+          const curSt = String(p.Status || '').toUpperCase();
+          const cheatCnt = parseInt(p.CheatCount || p.cheat_count || 0, 10) || 0;
+          if (cheatCnt > 0 || ['LOCKED', 'BLOCKED', 'TERKUNCI'].includes(curSt)) {
+            const nextStatus = ['LOCKED', 'BLOCKED', 'TERKUNCI'].includes(curSt) ? 'IN_PROGRESS' : p.Status;
+            await sb.from('exam_participants').update({
+              CheatCount: 0,
+              Status: nextStatus
+            }).eq('ParticipantID', p.ParticipantID);
+          }
+        }
+
+        // 5. Bersihkan seluruh tanda blokir lokal & set global unlock timestamp
+        Object.keys(localStorage).forEach(key => {
+          if (
+            key.startsWith('cbt_active_login_') ||
+            key.startsWith('cbt_cheat_blocked_') ||
+            key.startsWith('cbt_violation_count_') ||
+            key.startsWith('cbt_violation_log_') ||
+            key.startsWith('cbt_blocked_at_')
+          ) {
+            localStorage.removeItem(key);
+          }
+        });
+        localStorage.setItem('cbt_global_unlock_timestamp', String(Date.now()));
 
         (STATE.master.students || []).forEach(s => { s.IsLoggedIn = false; });
 
-        showToast('Seluruh sesi login siswa berhasil direset!', 'success');
+        showToast('Seluruh sesi login dan blokir pelanggaran siswa berhasil direset!', 'success');
         renderStudentsTable();
         if (!document.getElementById('tabMonitoring').classList.contains('hidden')) {
           await loadMonitoringData();
