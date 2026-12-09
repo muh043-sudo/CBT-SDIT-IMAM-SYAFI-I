@@ -5195,8 +5195,27 @@
     const _originalViewportMetaContent = (document.querySelector('meta[name="viewport"]') && document.querySelector('meta[name="viewport"]').getAttribute('content'))
       || 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
 
+    let _isRotatingOrientation = false;
+    let _rotationGraceTimer = null;
+
+    function markOrientationTransition() {
+      _isRotatingOrientation = true;
+      clearTimeout(_rotationGraceTimer);
+      _rotationGraceTimer = setTimeout(() => {
+        _initialScreenWidth = window.innerWidth;
+        _initialScreenHeight = window.innerHeight;
+        _isRotatingOrientation = false;
+      }, 900);
+    }
+
+    window.addEventListener('orientationchange', markOrientationTransition);
+    if (screen.orientation) {
+      screen.orientation.addEventListener('change', markOrientationTransition);
+    }
+
     async function lockScreenToLandscape() {
       const examView = document.getElementById('examRunnerView');
+      markOrientationTransition();
       try {
         if (screen.orientation && screen.orientation.lock) {
           await screen.orientation.lock('landscape');
@@ -6028,7 +6047,7 @@
 
     // 4. Deteksi & Paksa Kembali ke Mode Layar Penuh (Fullscreen Lock)
     function onFullscreenExitCheck() {
-      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode || _isRotatingOrientation) return;
       const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
       if (!isFs) {
         triggerCheatViolation('Anda keluar dari mode Layar Penuh (Fullscreen)');
@@ -6049,7 +6068,7 @@
             el.webkitRequestFullscreen();
             lockScreenToLandscape();
           }
-        } else {
+        } else if (screen.orientation && screen.orientation.type && !screen.orientation.type.startsWith('landscape')) {
           lockScreenToLandscape();
         }
       }, { passive: true });
@@ -6065,13 +6084,13 @@
 
     // 6. Deteksi Hilang Fokus & Perubahan Visibilitas (Google Assistant, Circle to Search, Pop-up)
     window.addEventListener('blur', () => {
-      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode || _isRotatingOrientation) return;
       document.body.classList.add('cbt-privacy-blur');
       setTimeout(() => {
-        if (!document.hasFocus()) {
+        if (!document.hasFocus() && !_isRotatingOrientation) {
           triggerCheatViolation('Layar ujian kehilangan fokus (Google Assistant / Floating Window / Notifikasi dibuka)');
         }
-      }, 80);
+      }, 150);
     });
 
     document.addEventListener('visibilitychange', () => {
@@ -6086,20 +6105,25 @@
       document.body.classList.remove('cbt-privacy-blur');
     });
 
-    // 7. Deteksi Split-Screen, Floating Window, & Visual Viewport (Overlay Keyboard/Assistant)
+    // 7. Deteksi Split-Screen, Floating Window, & Visual Viewport (Aman terhadap Rotasi Landscape)
     function checkWindowShrink(reasonLabel) {
-      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode || _isRotatingOrientation) return;
       const w = window.innerWidth;
       const h = window.innerHeight;
 
-      if (!_initialScreenHeight || _initialScreenHeight < 300) {
+      if (!_initialScreenHeight || _initialScreenHeight < 250) {
         _initialScreenHeight = h;
         _initialScreenWidth = w;
         return;
       }
 
-      // Abaikan jika HP hanya diputar (rotasi portrait <-> landscape)
-      if (_isMobileDevice && Math.abs(w - _initialScreenHeight) < 120 && Math.abs(h - _initialScreenWidth) < 120) {
+      // Normalisasi sisi terpanjang & terpendek layar agar rotasi portrait <-> landscape tidak pernah dianggap split-screen
+      const curLong = Math.max(w, h);
+      const curShort = Math.min(w, h);
+      const initLong = Math.max(_initialScreenWidth, _initialScreenHeight);
+      const initShort = Math.min(_initialScreenWidth, _initialScreenHeight);
+
+      if (_isMobileDevice && Math.abs(curLong - initLong) < 120 && Math.abs(curShort - initShort) < 120) {
         _initialScreenWidth = w;
         _initialScreenHeight = h;
         return;
@@ -6107,10 +6131,10 @@
 
       const activeEl = document.activeElement;
       const isTypingEssay = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
-      const heightRatio = h / _initialScreenHeight;
-      const widthRatio = w / _initialScreenWidth;
+      const longRatio = curLong / initLong;
+      const shortRatio = curShort / initShort;
 
-      if (widthRatio < 0.80 || (!isTypingEssay && heightRatio < 0.75)) {
+      if (longRatio < 0.78 || (!isTypingEssay && shortRatio < 0.75)) {
         triggerCheatViolation(reasonLabel || 'Terdeteksi mode Split Screen / Floating Window (layar menyusut)');
       }
     }
@@ -6119,11 +6143,13 @@
 
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => {
-        if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+        if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode || _isRotatingOrientation) return;
         const activeEl = document.activeElement;
         const isTypingEssay = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
-        // Jika viewport visual menyusut drastis padahal siswa tidak sedang mengetik Essay (tanda panel Assistant/Floating muncul)
-        if (!isTypingEssay && window.visualViewport.height < (_initialScreenHeight * 0.72)) {
+        const curShort = Math.min(window.visualViewport.width, window.visualViewport.height);
+        const initShort = Math.min(_initialScreenWidth, _initialScreenHeight);
+
+        if (!isTypingEssay && curShort < (initShort * 0.72)) {
           document.body.classList.add('cbt-privacy-blur');
           triggerCheatViolation('Terdeteksi panel mengambang / Google Assistant muncul di layar');
         }
@@ -6132,7 +6158,7 @@
 
     // 8. Pemantauan Aktif Berkelanjutan (Cek Fokus, Multi-Monitor & DevTools)
     setInterval(() => {
-      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode) return;
+      if (!_cheatListenerActive || !STATE.examRunner || STATE.examRunner.isPreviewMode || _isRotatingOrientation) return;
 
       // Deteksi jika jendela mengambang (Floating Window) menutupi layar sehingga document.hasFocus() menjadi false
       if (!document.hasFocus()) {
