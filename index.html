@@ -3979,7 +3979,7 @@
       }
 
       const list = STATE.questionsList || [];
-      const questionIds = list.map(q => q.QuestionID).filter(Boolean);
+      const questionIds = list.map(q => q.QuestionID || q.questionid || q.id).filter(Boolean);
       if (questionIds.length === 0) return;
 
       closeUniversalModal();
@@ -3987,38 +3987,62 @@
 
       try {
         const sb = getSupabaseClient();
+        let deletedViaRpc = 0;
 
-        // Helper penghapusan aman (tahan terhadap perbedaan huruf besar/kecil nama kolom di Supabase)
-        const safeDeleteIn = async (tableName, ids) => {
-          let res = await sb.from(tableName).delete().in('QuestionID', ids);
-          if (res.error && res.error.message && res.error.message.toLowerCase().includes('column')) {
-            res = await sb.from(tableName).delete().in('questionid', ids);
-          }
-          return res;
-        };
+        // 1. Jalankan melalui RPC resmi backend (deleteQuestionItem) dalam batch paralel agar melewati RLS Supabase
+        for (let i = 0; i < questionIds.length; i += 10) {
+          const chunk = questionIds.slice(i, i + 10);
+          const results = await Promise.allSettled(
+            chunk.map(qId => sb.rpc('cbt_api', { p_action: 'deleteQuestionItem', p_args: [STATE.token, qId] }))
+          );
+          results.forEach(r => {
+            if (r.status === 'fulfilled' && r.value && !r.value.error && r.value.data && r.value.data.success) {
+              deletedViaRpc++;
+            }
+          });
+        }
 
-        for (let i = 0; i < questionIds.length; i += 100) {
-          const batch = questionIds.slice(i, i + 100);
+        // 2. Fallback langsung ke tabel jika masih ada soal yang tersisa
+        if (deletedViaRpc < questionIds.length) {
+          const safeDeleteIn = async (tableName, ids) => {
+            let res = await sb.from(tableName).delete().in('QuestionID', ids);
+            if (res.error && res.error.message && res.error.message.toLowerCase().includes('column')) {
+              res = await sb.from(tableName).delete().in('questionid', ids);
+            }
+            return res;
+          };
 
-          // 1. Bersihkan relasi di tabel anak terlebih dahulu agar tidak terkena Foreign Key Error
-          await safeDeleteIn('answers', batch);
-          await safeDeleteIn('exam_questions', batch);
-          await safeDeleteIn('question_options', batch);
-
-          // 2. Hapus butir soal utama di tabel questions
-          const delQ = await safeDeleteIn('questions', batch);
-          if (delQ.error) {
-            throw new Error(delQ.error.message);
+          for (let i = 0; i < questionIds.length; i += 100) {
+            const batch = questionIds.slice(i, i + 100);
+            await safeDeleteIn('answers', batch);
+            await safeDeleteIn('exam_questions', batch);
+            await safeDeleteIn('question_options', batch);
+            await safeDeleteIn('questions', batch);
           }
         }
 
-        STATE.questionsList = [];
+        // 3. Verifikasi ulang apakah soal benar-benar sudah terhapus dari database
+        const bankId = document.getElementById('filterQBank').value;
+        const verifyRes = await callBackend('getQuestionsByFilter', [STATE.token, {
+          BankID: bankId,
+          SubjectID: document.getElementById('filterQSubject').value,
+          ClassLevel: document.getElementById('filterQClassLevel').value,
+          QuestionType: document.getElementById('filterQType').value,
+          Topic: document.getElementById('filterQTopic').value.trim()
+        }], null);
+
+        const remaining = (verifyRes && verifyRes.questions) ? verifyRes.questions : [];
+        if (remaining.length > 0 && remaining.length === list.length) {
+          throw new Error('Database Supabase memblokir penghapusan (RLS/izin RPC). Pastikan fungsi deleteQuestionItem di SQL Supabase aktif.');
+        }
+
+        STATE.questionsList = remaining;
         renderQuestionsTable();
-        showToast(`Berhasil menghapus ${questionIds.length} butir soal!`, 'success');
+        const deletedCount = list.length - remaining.length;
+        showToast(`Berhasil menghapus ${deletedCount} butir soal!`, 'success');
         await refreshTeacherData();
-        await loadFilteredQuestions();
       } catch (err) {
-        showToast('Gagal menghapus soal: ' + err.message, 'error');
+        showToast('Gagal menghapus semua soal: ' + err.message, 'error');
       } finally {
         hideLoading();
       }
