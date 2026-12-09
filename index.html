@@ -1269,7 +1269,10 @@
               <h1>Editor & Pengelolaan Butir Soal</h1>
               <p>Mendukung Pilihan Ganda (PG), PG Kompleks (PGK), Menjodohkan, Benar/Salah, Essay (Koreksi Manual), dan PG+Essay beserta gambar &amp; Math Equation.</p>
             </div>
-            <div style="display:flex; gap:10px;">
+            <div style="display:flex; flex-wrap:wrap; gap:10px;">
+              <button class="btn btn-danger" onclick="confirmDeleteAllQuestions()">
+                <i class="fa-solid fa-trash-can"></i> Hapus Semua Soal
+              </button>
               <button class="btn btn-outline" onclick="switchTeacherTab('tabWordImport')">
                 <i class="fa-solid fa-file-word"></i> Impor dari Word
               </button>
@@ -3932,6 +3935,58 @@
         showToast(res.message, 'success');
         refreshTeacherData();
         loadFilteredQuestions();
+      }
+    }
+
+    async function confirmDeleteAllQuestions() {
+      const list = STATE.questionsList || [];
+      if (list.length === 0) {
+        showToast('Tidak ada butir soal yang ditampilkan untuk dihapus.', 'warning');
+        return;
+      }
+
+      const bankId = document.getElementById('filterQBank').value;
+      const bankObj = STATE.master.banks.find(b => String(b.BankID) === String(bankId));
+      const targetLabel = bankObj
+        ? `pada Bank Soal "${bankObj.BankTitle}"`
+        : 'yang sedang tampil di daftar ini';
+
+      const konfirmasi1 = confirm(
+        `PERINGATAN KERAS!\n\nAnda akan menghapus SEMUA (${list.length}) butir soal ${targetLabel}.\nData yang sudah dihapus tidak dapat dikembalikan!\n\nLanjutkan?`
+      );
+      if (!konfirmasi1) return;
+
+      const ketikHapus = prompt(`Ketik kata HAPUS (huruf besar) untuk mengonfirmasi penghapusan ${list.length} soal:`);
+      if (ketikHapus !== 'HAPUS') {
+        showToast('Penghapusan massal dibatalkan.', 'info');
+        return;
+      }
+
+      showLoading(`Menghapus ${list.length} butir soal...`);
+      try {
+        const sb = getSupabaseClient();
+        const questionIds = list.map(q => q.QuestionID).filter(Boolean);
+
+        // 1. Hapus seluruh opsi jawaban terkait di tabel question_options
+        for (let i = 0; i < questionIds.length; i += 200) {
+          const batch = questionIds.slice(i, i + 200);
+          await sb.from('question_options').delete().in('QuestionID', batch);
+        }
+
+        // 2. Hapus seluruh butir soal terpilih di tabel questions
+        for (let i = 0; i < questionIds.length; i += 200) {
+          const batch = questionIds.slice(i, i + 200);
+          const { error } = await sb.from('questions').delete().in('QuestionID', batch);
+          if (error) throw new Error(error.message);
+        }
+
+        showToast(`Berhasil menghapus ${questionIds.length} butir soal!`, 'success');
+        await refreshTeacherData();
+        await loadFilteredQuestions();
+      } catch (err) {
+        showToast('Gagal menghapus semua soal: ' + err.message, 'error');
+      } finally {
+        hideLoading();
       }
     }
 
